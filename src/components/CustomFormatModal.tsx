@@ -226,6 +226,7 @@ const CustomFormatModal: React.FC<CustomFormatModalProps> = ({
                   <span className="inline-flex items-center gap-1"><MousePointerClick size={14} /> Click and drag to select</span>
                   <span className="inline-flex items-center gap-1"><Maximize2 size={14} /> Drag an edge or corner to resize</span>
                   <span className="inline-flex items-center gap-1"><Move size={14} /> Drag the selection to move it</span>
+                  <span className="inline-flex items-center gap-1"><Maximize2 size={14} /> Drag past the page edge to add blank padding</span>
                 </div>
                 <PdfCropSelector
                   pdfUrl={pdfUrl}

@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect } from "react";
 import * as pdfjsLib from "pdfjs-dist";
-import { ZoomIn, Hand } from "lucide-react";
+import { ZoomIn, Hand, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, AlignStartVertical, AlignCenterVertical, AlignEndVertical } from "lucide-react";
 
 // Set up the worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
@@ -13,6 +13,13 @@ const DEFAULT_ZOOM = 0.85;
 const HANDLE_HIT_RADIUS = 10;
 const HANDLE_SIZE = 7;
 const MIN_SELECTION_SIZE = 4;
+
+// Blank space (in PDF points) drawn around the page so the selection can be
+// dragged past the page edge to extend the crop area beyond the source.
+const PAGE_MARGIN_PT = 160;
+
+// Distance (canvas px) within which a selection edge snaps to a page edge.
+const SNAP_PX = 8;
 
 // Resize modes are compass-direction strings ("n", "se", ...); "move" drags the
 // whole selection; "new" draws a fresh one. Each char in a resize mode names the
@@ -218,6 +225,90 @@ function conformSelectionToAspect(
   return { x: centerX - width / 2, y: centerY - height / 2, width, height };
 }
 
+interface PageEdges {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+// Snap a dragged cursor point to the nearest page edge when within SNAP_PX.
+function snapCursor(curX: number, curY: number, page: PageEdges): { x: number; y: number } {
+  let x = curX;
+  let y = curY;
+  for (const t of [page.left, page.right]) if (Math.abs(t - x) <= SNAP_PX) x = t;
+  for (const t of [page.top, page.bottom]) if (Math.abs(t - y) <= SNAP_PX) y = t;
+  return { x, y };
+}
+
+// Translate a moved rect so its nearest edge OR its center snaps to the page
+// (keeps size). Center competes with the edges; the closest wins per axis.
+function snapMove(
+  rect: PixelRect,
+  page: PageEdges,
+  canvas: { width: number; height: number }
+): PixelRect {
+  const { width, height } = rect;
+  const centerX = rect.x + width / 2;
+  const centerY = rect.y + height / 2;
+  const pageCenterX = (page.left + page.right) / 2;
+  const pageCenterY = (page.top + page.bottom) / 2;
+  let dx = 0;
+  let dy = 0;
+  let bestX = SNAP_PX + 1;
+  let bestY = SNAP_PX + 1;
+  for (const t of [page.left, page.right]) {
+    const d1 = t - rect.x;
+    const d2 = t - (rect.x + width);
+    if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestX) { bestX = Math.abs(d1); dx = d1; }
+    if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestX) { bestX = Math.abs(d2); dx = d2; }
+  }
+  {
+    const dc = pageCenterX - centerX;
+    if (Math.abs(dc) <= SNAP_PX && Math.abs(dc) < bestX) { bestX = Math.abs(dc); dx = dc; }
+  }
+  for (const t of [page.top, page.bottom]) {
+    const d1 = t - rect.y;
+    const d2 = t - (rect.y + height);
+    if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestY) { bestY = Math.abs(d1); dy = d1; }
+    if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestY) { bestY = Math.abs(d2); dy = d2; }
+  }
+  {
+    const dc = pageCenterY - centerY;
+    if (Math.abs(dc) <= SNAP_PX && Math.abs(dc) < bestY) { bestY = Math.abs(dc); dy = dc; }
+  }
+  return {
+    x: Math.max(0, Math.min(canvas.width - width, rect.x + dx)),
+    y: Math.max(0, Math.min(canvas.height - height, rect.y + dy)),
+    width,
+    height,
+  };
+}
+
+// Translate a freshly drawn rect so its center snaps to the page center, on an
+// axis only when no edge already snapped there (keeps size).
+function snapCenterTranslate(
+  rect: PixelRect,
+  page: PageEdges,
+  canvas: { width: number; height: number },
+  allowX: boolean,
+  allowY: boolean
+): PixelRect {
+  const { width, height } = rect;
+  const pageCenterX = (page.left + page.right) / 2;
+  const pageCenterY = (page.top + page.bottom) / 2;
+  let dx = 0;
+  let dy = 0;
+  if (allowX && Math.abs(pageCenterX - (rect.x + width / 2)) <= SNAP_PX) dx = pageCenterX - (rect.x + width / 2);
+  if (allowY && Math.abs(pageCenterY - (rect.y + height / 2)) <= SNAP_PX) dy = pageCenterY - (rect.y + height / 2);
+  return {
+    x: Math.max(0, Math.min(canvas.width - width, rect.x + dx)),
+    y: Math.max(0, Math.min(canvas.height - height, rect.y + dy)),
+    width,
+    height,
+  };
+}
+
 function hitTest(x: number, y: number, sel: PixelRect | null): DragMode | null {
   if (!sel) return null;
   const left = sel.x;
@@ -268,6 +359,9 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
   const pageRef = useRef<pdfjsLib.PDFPageProxy | null>(null);
   const currentPdfUrlRef = useRef<string | null>(null);
   const basePageHeightRef = useRef(0); // page height in PDF points (scale-1 viewport)
+
+  const pageOffsetRef = useRef({ x: 0, y: 0 }); // page top-left within the canvas (px)
+  const pagePxRef = useRef({ width: 0, height: 0 }); // page size within the canvas (px)
 
   const baseImageDataRef = useRef<ImageData | null>(null);
   const canvasSizeRef = useRef({ width: 0, height: 0 });
@@ -325,14 +419,37 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
       if (!page || !canvas) return;
 
       const viewport = page.getViewport({ scale });
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      canvasSizeRef.current = { width: viewport.width, height: viewport.height };
+      const margin = PAGE_MARGIN_PT * scale;
+      const cw = Math.round(viewport.width + margin * 2);
+      const ch = Math.round(viewport.height + margin * 2);
+      canvas.width = cw;
+      canvas.height = ch;
+      canvasSizeRef.current = { width: cw, height: ch };
+      pageOffsetRef.current = { x: margin, y: margin };
+      pagePxRef.current = { width: viewport.width, height: viewport.height };
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.resetTransform();
-      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      // Grey "void" around the page, then a white page, then the rendered page.
+      ctx.fillStyle = "#6b7280";
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(margin, margin, viewport.width, viewport.height);
+
+      const off = document.createElement("canvas");
+      off.width = Math.max(1, Math.round(viewport.width));
+      off.height = Math.max(1, Math.round(viewport.height));
+      const offCtx = off.getContext("2d");
+      if (!offCtx) return;
+      await page.render({ canvasContext: offCtx, viewport }).promise;
+      ctx.drawImage(off, margin, margin);
+
+      // Outline the real page boundary so the extendable margin is obvious.
+      ctx.strokeStyle = "#374151";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(margin + 0.5, margin + 0.5, viewport.width - 1, viewport.height - 1);
 
       baseImageDataRef.current = ctx.getImageData(0, 0, canvas.width, canvas.height);
       renderScaleRef.current = scale;
@@ -408,11 +525,14 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
     if (!sel || sel.width < 2 || sel.height < 2) return;
 
     const scale = renderScaleRef.current;
+    const { x: ox, y: oy } = pageOffsetRef.current;
     const width = sel.width / scale;
     const height = sel.height / scale;
-    const x = sel.x / scale;
+    // Page top-left sits at (ox, oy) in the canvas; subtract it so coordinates
+    // can be negative (left/above the page) or exceed the page size.
+    const x = (sel.x - ox) / scale;
     // Flip from the canvas's top-left origin to the PDF's bottom-left origin.
-    const y = basePageHeightRef.current - sel.y / scale - height;
+    const y = basePageHeightRef.current - (sel.y - oy) / scale - height;
 
     onCropAreaSelect({
       x: Math.round(x),
@@ -420,6 +540,34 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
       width: Math.round(width),
       height: Math.round(height),
     });
+  };
+
+  // Snap the current selection so the page content aligns to an edge/center of
+  // the selection box (used to extend the crop evenly past the page).
+  const alignSelection = (
+    h: "left" | "center" | "right" | null,
+    v: "top" | "center" | "bottom" | null
+  ) => {
+    const sel = selectionRef.current;
+    if (!sel) return;
+    const { x: ox, y: oy } = pageOffsetRef.current;
+    const { width: pw, height: ph } = pagePxRef.current;
+    const { width: cw, height: ch } = canvasSizeRef.current;
+
+    let x = sel.x;
+    let y = sel.y;
+    if (h === "left") x = ox;
+    else if (h === "center") x = ox + (pw - sel.width) / 2;
+    else if (h === "right") x = ox + pw - sel.width;
+    if (v === "top") y = oy;
+    else if (v === "center") y = oy + (ph - sel.height) / 2;
+    else if (v === "bottom") y = oy + ph - sel.height;
+
+    x = Math.max(0, Math.min(cw - sel.width, x));
+    y = Math.max(0, Math.min(ch - sel.height, y));
+    selectionRef.current = { ...sel, x, y };
+    redraw();
+    emitCropArea();
   };
 
   // Aspect ratio changes: live-reshape any existing selection to match.
@@ -498,8 +646,21 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
     }
 
     const { width: canvasW, height: canvasH } = canvasSizeRef.current;
-    const curX = Math.max(0, Math.min(canvasW, x));
-    const curY = Math.max(0, Math.min(canvasH, y));
+    const { x: ox, y: oy } = pageOffsetRef.current;
+    const { width: pw, height: ph } = pagePxRef.current;
+    const page: PageEdges = { left: ox, right: ox + pw, top: oy, bottom: oy + ph };
+
+    let curX = Math.max(0, Math.min(canvasW, x));
+    let curY = Math.max(0, Math.min(canvasH, y));
+    let edgeSnappedX = false;
+    let edgeSnappedY = false;
+    if (drag.mode !== "move") {
+      const snapped = snapCursor(curX, curY, page);
+      edgeSnappedX = snapped.x !== curX;
+      edgeSnappedY = snapped.y !== curY;
+      curX = snapped.x;
+      curY = snapped.y;
+    }
 
     let next: PixelRect;
     if (drag.mode === "move") {
@@ -510,12 +671,17 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
         width,
         height,
       };
+      next = snapMove(next, page, { width: canvasW, height: canvasH });
     } else if (aspectRatio) {
       next = applyAspect(curX, curY, drag, aspectRatio, canvasW, canvasH);
     } else if (drag.mode === "new") {
       next = rectFromPoints(drag.startX, drag.startY, curX, curY);
     } else {
       next = resizeRect(drag.origSelection!, drag.mode, curX, curY, canvasW, canvasH);
+    }
+
+    if (drag.mode === "new") {
+      next = snapCenterTranslate(next, page, { width: canvasW, height: canvasH }, !edgeSnappedX, !edgeSnappedY);
     }
 
     selectionRef.current = next;
@@ -559,10 +725,20 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
         />
       </div>
       {!isLoading && (
-        <div className="w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-700 flex flex-wrap items-center justify-center gap-4 text-xs text-neutral-600 dark:text-neutral-400">
+        <div className="w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-700 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-neutral-600 dark:text-neutral-400">
           <span>Zoom: {(zoom * 100).toFixed(0)}%</span>
           <span className="inline-flex items-center gap-1"><ZoomIn size={14} /> Shift + scroll to zoom</span>
           <span className="inline-flex items-center gap-1"><Hand size={14} /> Middle mouse to pan</span>
+          <span className="inline-flex items-center gap-1">
+            <span className="font-medium">Align:</span>
+            <button type="button" title="Align content to top" aria-label="Align content to top" onClick={() => alignSelection(null, "top")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignStartHorizontal size={14} /></button>
+            <button type="button" title="Align content vertically centered" aria-label="Align content vertically centered" onClick={() => alignSelection(null, "center")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignCenterHorizontal size={14} /></button>
+            <button type="button" title="Align content to bottom" aria-label="Align content to bottom" onClick={() => alignSelection(null, "bottom")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignEndHorizontal size={14} /></button>
+            <span className="mx-1 h-4 w-px bg-neutral-300 dark:bg-neutral-600" aria-hidden="true" />
+            <button type="button" title="Align content to left" aria-label="Align content to left" onClick={() => alignSelection("left", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignStartVertical size={14} /></button>
+            <button type="button" title="Align content horizontally centered" aria-label="Align content horizontally centered" onClick={() => alignSelection("center", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignCenterVertical size={14} /></button>
+            <button type="button" title="Align content to right" aria-label="Align content to right" onClick={() => alignSelection("right", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignEndVertical size={14} /></button>
+          </span>
         </div>
       )}
     </div>
