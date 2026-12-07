@@ -18,6 +18,9 @@ const MIN_SELECTION_SIZE = 4;
 // dragged past the page edge to extend the crop area beyond the source.
 const PAGE_MARGIN_PT = 160;
 
+// Distance (canvas px) within which a selection edge snaps to a page edge.
+const SNAP_PX = 8;
+
 // Resize modes are compass-direction strings ("n", "se", ...); "move" drags the
 // whole selection; "new" draws a fresh one. Each char in a resize mode names the
 // edge it moves, which resizeRect() exploits via simple substring checks.
@@ -220,6 +223,53 @@ function conformSelectionToAspect(
   const width = Math.max(0, Math.min(desiredW, maxWX, maxWY));
   const height = width / ratio;
   return { x: centerX - width / 2, y: centerY - height / 2, width, height };
+}
+
+interface PageEdges {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+// Snap a dragged cursor point to the nearest page edge when within SNAP_PX.
+function snapCursor(curX: number, curY: number, page: PageEdges): { x: number; y: number } {
+  let x = curX;
+  let y = curY;
+  for (const t of [page.left, page.right]) if (Math.abs(t - x) <= SNAP_PX) x = t;
+  for (const t of [page.top, page.bottom]) if (Math.abs(t - y) <= SNAP_PX) y = t;
+  return { x, y };
+}
+
+// Translate a moved rect so its nearest edge snaps to a page edge (keeps size).
+function snapMove(
+  rect: PixelRect,
+  page: PageEdges,
+  canvas: { width: number; height: number }
+): PixelRect {
+  const { width, height } = rect;
+  let dx = 0;
+  let dy = 0;
+  let bestX = SNAP_PX + 1;
+  let bestY = SNAP_PX + 1;
+  for (const t of [page.left, page.right]) {
+    const d1 = t - rect.x;
+    const d2 = t - (rect.x + width);
+    if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestX) { bestX = Math.abs(d1); dx = d1; }
+    if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestX) { bestX = Math.abs(d2); dx = d2; }
+  }
+  for (const t of [page.top, page.bottom]) {
+    const d1 = t - rect.y;
+    const d2 = t - (rect.y + height);
+    if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestY) { bestY = Math.abs(d1); dy = d1; }
+    if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestY) { bestY = Math.abs(d2); dy = d2; }
+  }
+  return {
+    x: Math.max(0, Math.min(canvas.width - width, rect.x + dx)),
+    y: Math.max(0, Math.min(canvas.height - height, rect.y + dy)),
+    width,
+    height,
+  };
 }
 
 function hitTest(x: number, y: number, sel: PixelRect | null): DragMode | null {
@@ -559,8 +609,17 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
     }
 
     const { width: canvasW, height: canvasH } = canvasSizeRef.current;
-    const curX = Math.max(0, Math.min(canvasW, x));
-    const curY = Math.max(0, Math.min(canvasH, y));
+    const { x: ox, y: oy } = pageOffsetRef.current;
+    const { width: pw, height: ph } = pagePxRef.current;
+    const page: PageEdges = { left: ox, right: ox + pw, top: oy, bottom: oy + ph };
+
+    let curX = Math.max(0, Math.min(canvasW, x));
+    let curY = Math.max(0, Math.min(canvasH, y));
+    if (drag.mode !== "move") {
+      const snapped = snapCursor(curX, curY, page);
+      curX = snapped.x;
+      curY = snapped.y;
+    }
 
     let next: PixelRect;
     if (drag.mode === "move") {
@@ -571,6 +630,7 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
         width,
         height,
       };
+      next = snapMove(next, page, { width: canvasW, height: canvasH });
     } else if (aspectRatio) {
       next = applyAspect(curX, curY, drag, aspectRatio, canvasW, canvasH);
     } else if (drag.mode === "new") {
