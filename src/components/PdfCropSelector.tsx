@@ -14,6 +14,10 @@ const HANDLE_HIT_RADIUS = 10;
 const HANDLE_SIZE = 7;
 const MIN_SELECTION_SIZE = 4;
 
+// Blank space (in PDF points) drawn around the page so the selection can be
+// dragged past the page edge to extend the crop area beyond the source.
+const PAGE_MARGIN_PT = 160;
+
 // Resize modes are compass-direction strings ("n", "se", ...); "move" drags the
 // whole selection; "new" draws a fresh one. Each char in a resize mode names the
 // edge it moves, which resizeRect() exploits via simple substring checks.
@@ -269,6 +273,9 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
   const currentPdfUrlRef = useRef<string | null>(null);
   const basePageHeightRef = useRef(0); // page height in PDF points (scale-1 viewport)
 
+  const pageOffsetRef = useRef({ x: 0, y: 0 }); // page top-left within the canvas (px)
+  const pagePxRef = useRef({ width: 0, height: 0 }); // page size within the canvas (px)
+
   const baseImageDataRef = useRef<ImageData | null>(null);
   const canvasSizeRef = useRef({ width: 0, height: 0 });
   const renderScaleRef = useRef(1);
@@ -325,14 +332,37 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
       if (!page || !canvas) return;
 
       const viewport = page.getViewport({ scale });
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      canvasSizeRef.current = { width: viewport.width, height: viewport.height };
+      const margin = PAGE_MARGIN_PT * scale;
+      const cw = Math.round(viewport.width + margin * 2);
+      const ch = Math.round(viewport.height + margin * 2);
+      canvas.width = cw;
+      canvas.height = ch;
+      canvasSizeRef.current = { width: cw, height: ch };
+      pageOffsetRef.current = { x: margin, y: margin };
+      pagePxRef.current = { width: viewport.width, height: viewport.height };
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.resetTransform();
-      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      // Grey "void" around the page, then a white page, then the rendered page.
+      ctx.fillStyle = "#6b7280";
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(margin, margin, viewport.width, viewport.height);
+
+      const off = document.createElement("canvas");
+      off.width = Math.max(1, Math.round(viewport.width));
+      off.height = Math.max(1, Math.round(viewport.height));
+      const offCtx = off.getContext("2d");
+      if (!offCtx) return;
+      await page.render({ canvasContext: offCtx, viewport }).promise;
+      ctx.drawImage(off, margin, margin);
+
+      // Outline the real page boundary so the extendable margin is obvious.
+      ctx.strokeStyle = "#374151";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(margin + 0.5, margin + 0.5, viewport.width - 1, viewport.height - 1);
 
       baseImageDataRef.current = ctx.getImageData(0, 0, canvas.width, canvas.height);
       renderScaleRef.current = scale;
@@ -408,11 +438,14 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
     if (!sel || sel.width < 2 || sel.height < 2) return;
 
     const scale = renderScaleRef.current;
+    const { x: ox, y: oy } = pageOffsetRef.current;
     const width = sel.width / scale;
     const height = sel.height / scale;
-    const x = sel.x / scale;
+    // Page top-left sits at (ox, oy) in the canvas; subtract it so coordinates
+    // can be negative (left/above the page) or exceed the page size.
+    const x = (sel.x - ox) / scale;
     // Flip from the canvas's top-left origin to the PDF's bottom-left origin.
-    const y = basePageHeightRef.current - sel.y / scale - height;
+    const y = basePageHeightRef.current - (sel.y - oy) / scale - height;
 
     onCropAreaSelect({
       x: Math.round(x),
@@ -420,6 +453,34 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
       width: Math.round(width),
       height: Math.round(height),
     });
+  };
+
+  // Snap the current selection so the page content aligns to an edge/center of
+  // the selection box (used to extend the crop evenly past the page).
+  const alignSelection = (
+    h: "left" | "center" | "right" | null,
+    v: "top" | "center" | "bottom" | null
+  ) => {
+    const sel = selectionRef.current;
+    if (!sel) return;
+    const { x: ox, y: oy } = pageOffsetRef.current;
+    const { width: pw, height: ph } = pagePxRef.current;
+    const { width: cw, height: ch } = canvasSizeRef.current;
+
+    let x = sel.x;
+    let y = sel.y;
+    if (h === "left") x = ox;
+    else if (h === "center") x = ox + (pw - sel.width) / 2;
+    else if (h === "right") x = ox + pw - sel.width;
+    if (v === "top") y = oy;
+    else if (v === "center") y = oy + (ph - sel.height) / 2;
+    else if (v === "bottom") y = oy + ph - sel.height;
+
+    x = Math.max(0, Math.min(cw - sel.width, x));
+    y = Math.max(0, Math.min(ch - sel.height, y));
+    selectionRef.current = { ...sel, x, y };
+    redraw();
+    emitCropArea();
   };
 
   // Aspect ratio changes: live-reshape any existing selection to match.
@@ -559,10 +620,19 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
         />
       </div>
       {!isLoading && (
-        <div className="w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-700 flex flex-wrap items-center justify-center gap-4 text-xs text-neutral-600 dark:text-neutral-400">
+        <div className="w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-700 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-neutral-600 dark:text-neutral-400">
           <span>Zoom: {(zoom * 100).toFixed(0)}%</span>
           <span className="inline-flex items-center gap-1"><ZoomIn size={14} /> Shift + scroll to zoom</span>
           <span className="inline-flex items-center gap-1"><Hand size={14} /> Middle mouse to pan</span>
+          <span className="inline-flex items-center gap-1">
+            <span className="font-medium">Align:</span>
+            <button type="button" title="Align content to top" onClick={() => alignSelection(null, "top")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Top</button>
+            <button type="button" title="Align content vertically centered" onClick={() => alignSelection(null, "center")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Mid</button>
+            <button type="button" title="Align content to bottom" onClick={() => alignSelection(null, "bottom")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Bot</button>
+            <button type="button" title="Align content to left" onClick={() => alignSelection("left", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Left</button>
+            <button type="button" title="Align content horizontally centered" onClick={() => alignSelection("center", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Mid</button>
+            <button type="button" title="Align content to right" onClick={() => alignSelection("right", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Right</button>
+          </span>
         </div>
       )}
     </div>

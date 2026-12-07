@@ -87,25 +87,33 @@ export default function Page() {
       const file = files[pageInfo.fileIndex];
       const src = await PDFDocument.load(await file.arrayBuffer());
       const srcPage = src.getPage(pageInfo.pageIndex);
-
-      // Clamp the crop area to the real page size
       const { width: pw, height: ph } = srcPage.getSize();
-      const w = Math.min(cropArea.width, pw - cropArea.x);
-      const h = Math.min(cropArea.height, ph - cropArea.y);
-      if (w <= 0 || h <= 0) {
-        alert("The crop area lies outside the page.");
+
+      // The output page is the full crop area, even where it extends past the
+      // source page; those regions are simply left blank.
+      const outW = cropArea.width;
+      const outH = cropArea.height;
+      if (outW <= 0 || outH <= 0) {
+        alert("The crop area has no size.");
         return;
       }
+      const page = mergedPdf.addPage([outW, outH]);
 
-      // Embed only the crop region, then place it on a page of exactly that size
-      const embedded = await mergedPdf.embedPage(srcPage, {
-        left: cropArea.x,
-        bottom: cropArea.y,
-        right: cropArea.x + w,
-        top: cropArea.y + h,
-      });
-      const page = mergedPdf.addPage([w, h]);
-      page.drawPage(embedded, { x: 0, y: 0 });
+      // Embed only the part of the crop area that actually overlaps the page,
+      // then place it at the matching offset inside the output page.
+      const ix0 = Math.max(0, cropArea.x);
+      const iy0 = Math.max(0, cropArea.y);
+      const ix1 = Math.min(pw, cropArea.x + outW);
+      const iy1 = Math.min(ph, cropArea.y + outH);
+      if (ix1 > ix0 && iy1 > iy0) {
+        const embedded = await mergedPdf.embedPage(srcPage, {
+          left: ix0,
+          bottom: iy0,
+          right: ix1,
+          top: iy1,
+        });
+        page.drawPage(embedded, { x: ix0 - cropArea.x, y: iy0 - cropArea.y });
+      }
     }
 
     const bytes = await mergedPdf.save();
