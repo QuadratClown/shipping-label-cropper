@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect } from "react";
 import * as pdfjsLib from "pdfjs-dist";
-import { ZoomIn, Hand } from "lucide-react";
+import { ZoomIn, Hand, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, AlignStartVertical, AlignCenterVertical, AlignEndVertical } from "lucide-react";
 
 // Set up the worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
@@ -731,12 +731,13 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
           <span className="inline-flex items-center gap-1"><Hand size={14} /> Middle mouse to pan</span>
           <span className="inline-flex items-center gap-1">
             <span className="font-medium">Align:</span>
-            <button type="button" title="Align content to top" onClick={() => alignSelection(null, "top")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Top</button>
-            <button type="button" title="Align content vertically centered" onClick={() => alignSelection(null, "center")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Mid</button>
-            <button type="button" title="Align content to bottom" onClick={() => alignSelection(null, "bottom")} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Bot</button>
-            <button type="button" title="Align content to left" onClick={() => alignSelection("left", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Left</button>
-            <button type="button" title="Align content horizontally centered" onClick={() => alignSelection("center", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Mid</button>
-            <button type="button" title="Align content to right" onClick={() => alignSelection("right", null)} className="rounded border border-neutral-300 dark:border-neutral-600 px-2 py-1 hover:bg-neutral-200 dark:hover:bg-neutral-600">Right</button>
+            <button type="button" title="Align content to top" aria-label="Align content to top" onClick={() => alignSelection(null, "top")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignStartHorizontal size={14} /></button>
+            <button type="button" title="Align content vertically centered" aria-label="Align content vertically centered" onClick={() => alignSelection(null, "center")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignCenterHorizontal size={14} /></button>
+            <button type="button" title="Align content to bottom" aria-label="Align content to bottom" onClick={() => alignSelection(null, "bottom")} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignEndHorizontal size={14} /></button>
+            <span className="mx-1 h-4 w-px bg-neutral-300 dark:bg-neutral-600" aria-hidden="true" />
+            <button type="button" title="Align content to left" aria-label="Align content to left" onClick={() => alignSelection("left", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignStartVertical size={14} /></button>
+            <button type="button" title="Align content horizontally centered" aria-label="Align content horizontally centered" onClick={() => alignSelection("center", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignCenterVertical size={14} /></button>
+            <button type="button" title="Align content to right" aria-label="Align content to right" onClick={() => alignSelection("right", null)} className="inline-flex items-center rounded border border-neutral-300 dark:border-neutral-600 p-1 hover:bg-neutral-200 dark:hover:bg-neutral-600"><AlignEndVertical size={14} /></button>
           </span>
         </div>
       )}
