@@ -241,13 +241,18 @@ function snapCursor(curX: number, curY: number, page: PageEdges): { x: number; y
   return { x, y };
 }
 
-// Translate a moved rect so its nearest edge snaps to a page edge (keeps size).
+// Translate a moved rect so its nearest edge OR its center snaps to the page
+// (keeps size). Center competes with the edges; the closest wins per axis.
 function snapMove(
   rect: PixelRect,
   page: PageEdges,
   canvas: { width: number; height: number }
 ): PixelRect {
   const { width, height } = rect;
+  const centerX = rect.x + width / 2;
+  const centerY = rect.y + height / 2;
+  const pageCenterX = (page.left + page.right) / 2;
+  const pageCenterY = (page.top + page.bottom) / 2;
   let dx = 0;
   let dy = 0;
   let bestX = SNAP_PX + 1;
@@ -258,12 +263,44 @@ function snapMove(
     if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestX) { bestX = Math.abs(d1); dx = d1; }
     if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestX) { bestX = Math.abs(d2); dx = d2; }
   }
+  {
+    const dc = pageCenterX - centerX;
+    if (Math.abs(dc) <= SNAP_PX && Math.abs(dc) < bestX) { bestX = Math.abs(dc); dx = dc; }
+  }
   for (const t of [page.top, page.bottom]) {
     const d1 = t - rect.y;
     const d2 = t - (rect.y + height);
     if (Math.abs(d1) <= SNAP_PX && Math.abs(d1) < bestY) { bestY = Math.abs(d1); dy = d1; }
     if (Math.abs(d2) <= SNAP_PX && Math.abs(d2) < bestY) { bestY = Math.abs(d2); dy = d2; }
   }
+  {
+    const dc = pageCenterY - centerY;
+    if (Math.abs(dc) <= SNAP_PX && Math.abs(dc) < bestY) { bestY = Math.abs(dc); dy = dc; }
+  }
+  return {
+    x: Math.max(0, Math.min(canvas.width - width, rect.x + dx)),
+    y: Math.max(0, Math.min(canvas.height - height, rect.y + dy)),
+    width,
+    height,
+  };
+}
+
+// Translate a freshly drawn rect so its center snaps to the page center, on an
+// axis only when no edge already snapped there (keeps size).
+function snapCenterTranslate(
+  rect: PixelRect,
+  page: PageEdges,
+  canvas: { width: number; height: number },
+  allowX: boolean,
+  allowY: boolean
+): PixelRect {
+  const { width, height } = rect;
+  const pageCenterX = (page.left + page.right) / 2;
+  const pageCenterY = (page.top + page.bottom) / 2;
+  let dx = 0;
+  let dy = 0;
+  if (allowX && Math.abs(pageCenterX - (rect.x + width / 2)) <= SNAP_PX) dx = pageCenterX - (rect.x + width / 2);
+  if (allowY && Math.abs(pageCenterY - (rect.y + height / 2)) <= SNAP_PX) dy = pageCenterY - (rect.y + height / 2);
   return {
     x: Math.max(0, Math.min(canvas.width - width, rect.x + dx)),
     y: Math.max(0, Math.min(canvas.height - height, rect.y + dy)),
@@ -615,8 +652,12 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
 
     let curX = Math.max(0, Math.min(canvasW, x));
     let curY = Math.max(0, Math.min(canvasH, y));
+    let edgeSnappedX = false;
+    let edgeSnappedY = false;
     if (drag.mode !== "move") {
       const snapped = snapCursor(curX, curY, page);
+      edgeSnappedX = snapped.x !== curX;
+      edgeSnappedY = snapped.y !== curY;
       curX = snapped.x;
       curY = snapped.y;
     }
@@ -637,6 +678,10 @@ const PdfCropSelector: React.FC<PdfCropSelectorProps> = ({
       next = rectFromPoints(drag.startX, drag.startY, curX, curY);
     } else {
       next = resizeRect(drag.origSelection!, drag.mode, curX, curY, canvasW, canvasH);
+    }
+
+    if (drag.mode === "new") {
+      next = snapCenterTranslate(next, page, { width: canvasW, height: canvasH }, !edgeSnappedX, !edgeSnappedY);
     }
 
     selectionRef.current = next;
