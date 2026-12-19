@@ -2,11 +2,12 @@ import React, { useState } from "react";
 import { useDropzone } from "react-dropzone";
 import { CloudUpload, X, MousePointerClick, Maximize2, Move } from "lucide-react";
 import PdfCropSelector from "./PdfCropSelector";
+import type { CropArea } from "@/lib/formats";
 
 interface CustomFormatModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onFormatAdded: (formatName: string, cropArea: {x: number, y: number, width: number, height: number}) => void;
+  onFormatAdded: (formatName: string, cropArea: CropArea) => void;
 }
 
 const ASPECT_SEPARATORS = [":", "x", "X", "/"];
@@ -54,7 +55,7 @@ const CustomFormatModal: React.FC<CustomFormatModalProps> = ({
   const [, setPdfFile] = useState<File | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [formatName, setFormatName] = useState("");
-  const [selectedCropArea, setSelectedCropArea] = useState<{x: number, y: number, width: number, height: number} | null>(null);
+  const [selectedCropArea, setSelectedCropArea] = useState<CropArea | null>(null);
   const [aspectRatioText, setAspectRatioText] = useState("");
   const [pageCount, setPageCount] = useState(1);
   const [pageIndex, setPageIndex] = useState(0);

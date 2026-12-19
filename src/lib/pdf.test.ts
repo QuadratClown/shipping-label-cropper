@@ -2,7 +2,7 @@ import { inflateSync } from "node:zlib";
 import { degrees, PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import {
-  getDynamicMediaLengthDots,
+  getDynamicMediaLengthPoints,
   preparePdfForPrinting,
   type PreparePdfForPrintingOptions,
 } from "./pdf";
@@ -116,7 +116,7 @@ describe("preparePdfForPrinting", () => {
       printerOrientation: "portrait",
     });
 
-    await expect(getDynamicMediaLengthDots(output, 600, 300)).resolves.toBe(
+    await expect(getDynamicMediaLengthPoints(output, 600)).resolves.toBe(
       1200
     );
   });
@@ -127,9 +127,7 @@ describe("preparePdfForPrinting", () => {
       printerOrientation: "landscape",
     });
 
-    await expect(getDynamicMediaLengthDots(output, 673, 300)).resolves.toBe(
-      673
-    );
+    await expect(getDynamicMediaLengthPoints(output, 292)).resolves.toBe(292);
   });
 
   it("preserves the source PDF when no copies or orientation changes are requested", async () => {

@@ -101,19 +101,43 @@ describe("loadPrinters", () => {
     ]);
   });
 
-  it("preserves custom media dimensions, size mode, and DPI", async () => {
+  it("preserves custom media dimensions and size mode", async () => {
     const profile = {
       id: "media",
       name: "Media printer",
       command: "lp -d TD \"$FILE\"",
       orientation: "landscape" as const,
-      mediaWidthDots: 600,
-      mediaLengthDots: "dynamic" as const,
+      mediaWidthPoints: 600,
+      mediaLengthPoints: "dynamic" as const,
       customMediaSizeMode: "media" as const,
-      dpi: 300,
     };
     stubStoredPrinters([profile]);
 
     await expect(loadPrinters()).resolves.toEqual([profile]);
+  });
+
+  it("migrates legacy dot dimensions to CUPS points", async () => {
+    stubStoredPrinters([
+      {
+        id: "legacy",
+        name: "Legacy printer",
+        command: "lp \"$FILE\"",
+        orientation: "portrait",
+        mediaWidthDots: 300,
+        mediaLengthDots: 600,
+        dpi: 300,
+      },
+    ]);
+
+    await expect(loadPrinters()).resolves.toEqual([
+      {
+        id: "legacy",
+        name: "Legacy printer",
+        command: "lp \"$FILE\"",
+        orientation: "portrait",
+        mediaWidthPoints: 72,
+        mediaLengthPoints: 144,
+      },
+    ]);
   });
 });

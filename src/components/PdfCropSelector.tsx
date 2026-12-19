@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import { ZoomIn, Hand, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal, AlignStartVertical, AlignCenterVertical, AlignEndVertical } from "lucide-react";
+import type { CropArea } from "@/lib/formats";
 
 // Set up the worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
@@ -41,13 +42,6 @@ const CURSOR_FOR_MODE: Record<string, string> = {
 };
 
 interface PixelRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-interface CropArea {
   x: number;
   y: number;
   width: number;

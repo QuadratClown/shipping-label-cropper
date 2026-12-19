@@ -6,6 +6,7 @@ import { CloudUpload } from "lucide-react";
 import Cookies from "js-cookie";
 import Footer from "@/components/Footer";
 import CustomFormatModal from "@/components/CustomFormatModal";
+import FormatManagerModal from "@/components/FormatManagerModal";
 import PrinterModal from "@/components/PrinterModal";
 import {
   type PrinterProfile,
@@ -15,21 +16,13 @@ import {
   saveSelectedPrinterId,
 } from "@/lib/printers";
 import { isTauri, printPdf } from "@/lib/tauri";
-import { getDynamicMediaLengthDots, preparePdfForPrinting } from "@/lib/pdf";
-import { buildPrintCommand, DEFAULT_PRINTER_DPI } from "@/lib/print";
-
-interface CropArea {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-interface CustomFormat {
-  id: string;
-  name: string;
-  cropArea: CropArea;
-}
+import { getDynamicMediaLengthPoints, preparePdfForPrinting } from "@/lib/pdf";
+import { buildPrintCommand } from "@/lib/print";
+import {
+  BUILTIN_FORMATS,
+  type CropArea,
+  type CustomFormat,
+} from "@/lib/formats";
 
 interface SelectedPage {
   fileIndex: number;
@@ -38,10 +31,6 @@ interface SelectedPage {
 }
 
 const NATIVE_FORMAT = "native";
-const BUILTIN_FORMATS: Record<string, CropArea> = {
-  "4x6": { x: 56, y: 53, width: 339, height: 508 },
-  "103x199": { x: 0, y: 475, width: 595, height: 308 },
-};
 
 export default function Page() {
   const [labelFormat, setLabelFormat] = useState<string>("4x6");
@@ -51,6 +40,7 @@ export default function Page() {
   const [croppedPdfUrl, setCroppedPdfUrl] = useState<string | null>(null);
   const [customFormats, setCustomFormats] = useState<CustomFormat[]>([]);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
+  const [isFormatManagerOpen, setIsFormatManagerOpen] = useState(false);
   const [hoveredPageIndex, setHoveredPageIndex] = useState<number | null>(null);
   const [tauriMode, setTauriMode] = useState(false);
   const [printers, setPrinters] = useState<PrinterProfile[]>([]);
@@ -232,6 +222,34 @@ export default function Page() {
     }
   };
 
+  const handleFormatsSaved = (updatedFormats: CustomFormat[]) => {
+    setCustomFormats(updatedFormats);
+    Cookies.set("customFormats", JSON.stringify(updatedFormats), { expires: 365 });
+
+    const selectedFormatMissing =
+      labelFormat.startsWith("custom-") &&
+      !updatedFormats.some((format) => format.id === labelFormat);
+    const nextFormat = selectedFormatMissing ? "4x6" : labelFormat;
+    if (nextFormat !== labelFormat) {
+      setLabelFormat(nextFormat);
+      Cookies.set("labelFormat", nextFormat, { expires: 365 });
+    }
+
+    if (
+      selectedFiles &&
+      selectedFiles.length > 0 &&
+      selectedPages.length > 0 &&
+      labelFormat.startsWith("custom-")
+    ) {
+      void buildPdfFromPages(
+        selectedFiles,
+        selectedPages,
+        nextFormat,
+        updatedFormats
+      );
+    }
+  };
+
   const onDrop = async (acceptedFiles: File[]) => {
     const files: File[] = [];
     for (const file of acceptedFiles) {
@@ -300,16 +318,15 @@ export default function Page() {
           copies,
           printerOrientation: printer.orientation,
         });
-        const dynamicLengthDots =
-          printer.mediaLengthDots === "dynamic" &&
-          printer.mediaWidthDots !== undefined
-            ? await getDynamicMediaLengthDots(
+        const dynamicLengthPoints =
+          printer.mediaLengthPoints === "dynamic" &&
+          printer.mediaWidthPoints !== undefined
+            ? await getDynamicMediaLengthPoints(
                 bytes,
-                printer.mediaWidthDots,
-                printer.dpi ?? DEFAULT_PRINTER_DPI
+                printer.mediaWidthPoints
               )
             : undefined;
-        const generatedCommand = buildPrintCommand(printer, dynamicLengthDots);
+        const generatedCommand = buildPrintCommand(printer, dynamicLengthPoints);
         command = generatedCommand;
         const result = await printPdf(bytes, generatedCommand);
         if (result.ok) {
@@ -476,6 +493,17 @@ export default function Page() {
             </div>
           </div>
         )}
+
+        <FormatManagerModal
+          isOpen={isFormatManagerOpen}
+          onClose={() => setIsFormatManagerOpen(false)}
+          customFormats={customFormats}
+          onSave={handleFormatsSaved}
+          onAdd={() => {
+            setIsFormatManagerOpen(false);
+            setIsCustomModalOpen(true);
+          }}
+        />
 
         <CustomFormatModal
           isOpen={isCustomModalOpen}

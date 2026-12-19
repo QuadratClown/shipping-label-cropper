@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { PrinterProfile } from "./printers";
 import {
   buildPrintCommand,
-  dotsToMillimeters,
-  dotsToPoints,
-  millimetersToDots,
-  pointsToDots,
+  millimetersToPoints,
+  pointsToMillimeters,
 } from "./print";
 
 const printer: PrinterProfile = {
@@ -13,35 +11,27 @@ const printer: PrinterProfile = {
   name: "Printer",
   command: "lp -d TD \"$FILE\"",
   orientation: "landscape",
-  mediaWidthDots: 600,
-  mediaLengthDots: 1200,
-  dpi: 300,
+  mediaWidthPoints: 292,
+  mediaLengthPoints: 564,
 };
 
 describe("unit conversion", () => {
-  it("converts between printer dots and PDF points using DPI", () => {
-    expect(dotsToPoints(300, 300)).toBe(72);
-    expect(pointsToDots(72, 300)).toBe(300);
+  it("converts millimetres to CUPS points without DPI", () => {
+    expect(millimetersToPoints(25.4)).toBe(72);
+    expect(millimetersToPoints(103)).toBe(291.969);
+    expect(millimetersToPoints(199)).toBe(564.094);
   });
 
-  it("converts millimetres to dots and back using DPI", () => {
-    expect(millimetersToDots(25.4, 300)).toBe(300);
-    expect(millimetersToDots(103, 300)).toBe(1217);
-    expect(dotsToMillimeters(300, 300)).toBe(25.4);
-    expect(dotsToMillimeters(600, 300)).toBe(50.8);
-    expect(
-      millimetersToDots(
-        Number(dotsToMillimeters(1217, 300).toFixed(4)),
-        300
-      )
-    ).toBe(1217);
+  it("converts CUPS points to millimetres", () => {
+    expect(pointsToMillimeters(292)).toBeCloseTo(103.011, 3);
+    expect(pointsToMillimeters(564)).toBeCloseTo(198.967, 3);
   });
 });
 
 describe("buildPrintCommand", () => {
-  it("adds a custom media size before a quoted file argument", () => {
+  it("adds a PageSize custom size before a quoted file argument", () => {
     expect(buildPrintCommand(printer)).toBe(
-      "lp -d TD -o PageSize=Custom.600x1200 \"$FILE\""
+      "lp -d TD -o PageSize=Custom.292x564 \"$FILE\""
     );
   });
 
@@ -49,18 +39,18 @@ describe("buildPrintCommand", () => {
     const dynamicPrinter: PrinterProfile = {
       ...printer,
       command: "lp -d TD $FILE",
-      mediaLengthDots: "dynamic",
+      mediaLengthPoints: "dynamic",
     };
 
     expect(buildPrintCommand(dynamicPrinter, 900)).toBe(
-      "lp -d TD -o PageSize=Custom.600x900 $FILE"
+      "lp -d TD -o PageSize=Custom.292x900 $FILE"
     );
   });
 
   it("uses PDF points for media mode", () => {
     expect(
       buildPrintCommand({ ...printer, customMediaSizeMode: "media" })
-    ).toBe("lp -d TD -o media=Custom.144x288 \"$FILE\"");
+    ).toBe("lp -d TD -o media=Custom.292x564 \"$FILE\"");
   });
 
   it("supports dynamic length in media mode", () => {
@@ -69,28 +59,28 @@ describe("buildPrintCommand", () => {
         {
           ...printer,
           customMediaSizeMode: "media",
-          mediaLengthDots: "dynamic",
+          mediaLengthPoints: "dynamic",
         },
         900
       )
-    ).toBe("lp -d TD -o media=Custom.144x216 \"$FILE\"");
+    ).toBe("lp -d TD -o media=Custom.292x900 \"$FILE\"");
   });
 
-  it("uses dot dimensions for PageSize", () => {
+  it("uses the same point dimensions for a square custom size", () => {
     expect(
       buildPrintCommand({
         ...printer,
-        mediaWidthDots: 673,
-        mediaLengthDots: 673,
+        mediaWidthPoints: 292,
+        mediaLengthPoints: 292,
       })
-    ).toBe("lp -d TD -o PageSize=Custom.673x673 \"$FILE\"");
+    ).toBe("lp -d TD -o PageSize=Custom.292x292 \"$FILE\"");
   });
 
   it("preserves existing print options", () => {
     expect(
       buildPrintCommand({ ...printer, command: "lp -d TD -o copies=2 \"$FILE\"" })
     ).toBe(
-      "lp -d TD -o copies=2 -o PageSize=Custom.600x1200 \"$FILE\""
+      "lp -d TD -o copies=2 -o PageSize=Custom.292x564 \"$FILE\""
     );
   });
 
@@ -108,7 +98,7 @@ describe("buildPrintCommand", () => {
   it("requires a value when dynamic length is used", () => {
     const dynamicPrinter: PrinterProfile = {
       ...printer,
-      mediaLengthDots: "dynamic",
+      mediaLengthPoints: "dynamic",
     };
 
     expect(() => buildPrintCommand(dynamicPrinter)).toThrow(

@@ -24,7 +24,7 @@ It is based on the [DHL 4x6" Label Cropper](https://github.com/umbertoragone/DHL
 To use the Shipping Label Cropper, follow these steps:
 
 1. Go to the website [quadratclown.github.io/shipping-label-cropper](https://quadratclown.github.io/shipping-label-cropper).
-2. Select your label size or create your own
+2. Select your label size or create your own.
 3. Open your labels (it works locally in the browser, no data is actually uploaded anywhere)
 4. Download or print the cropped labels
 
@@ -57,13 +57,14 @@ Click **Manage printers…** next to the Print button and add a printer:
 - **Label Orientation** – portrait or landscape. The app physically rotates the
   page content and dimensions when needed, so no CUPS `orientation-requested`
   option is required.
-- **Custom Media Size** – optional width and length in millimetres, plus DPI and
-  a per-printer size format. Choose **PageSize (dots)** or **media (PDF points)**.
-  The dialog calculates and displays the corresponding printer dots. Use fixed
-  values for both dimensions, or choose **Dynamic** length for a continuous roll.
-  Dynamic length preserves the printed PDF's aspect ratio relative to the fixed
-  media width. The app adds `-o PageSize=Custom.WIDTHxLENGTH` in dots or
-  `-o media=Custom.WIDTHxLENGTH` in PDF points, according to the selected format.
+- **Custom Media Size** – optional width and length in millimetres. **PageSize**
+  is the default; enable **Compatibility → Use media instead of PageSize** for
+  printers that require `media`. Both options use CUPS points (1 point = 1/72
+  inch), with no DPI scaling. The dialog calculates and displays the corresponding
+  points. Use fixed values for both dimensions, or choose **Dynamic** length for a
+  continuous roll. Dynamic length preserves the printed PDF's aspect ratio relative
+  to the fixed media width. The app adds `-o PageSize=Custom.WIDTHxLENGTH` or
+  `-o media=Custom.WIDTHxLENGTH` in points, according to the compatibility setting.
 
 Set **Copies of each label** before printing to include multiple copies in the
 print job. In the desktop app, choose **Native size (no cropping)** to use each

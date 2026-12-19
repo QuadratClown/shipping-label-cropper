@@ -1,31 +1,18 @@
 import type { PrinterProfile } from "./printers";
 
-export const DEFAULT_PRINTER_DPI = 300;
 const POINTS_PER_INCH = 72;
 const MILLIMETERS_PER_INCH = 25.4;
 
-export function millimetersToDots(millimeters: number, dpi: number): number {
+export function millimetersToPoints(millimeters: number): number {
   assertPositive(millimeters, "Millimetre dimensions");
-  assertPositive(dpi, "DPI");
-  return Math.round((millimeters / MILLIMETERS_PER_INCH) * dpi);
+  return Number(
+    ((millimeters / MILLIMETERS_PER_INCH) * POINTS_PER_INCH).toFixed(3)
+  );
 }
 
-export function dotsToMillimeters(dots: number, dpi: number): number {
-  assertPositive(dots, "Dot dimensions");
-  assertPositive(dpi, "DPI");
-  return (dots / dpi) * MILLIMETERS_PER_INCH;
-}
-
-export function dotsToPoints(dots: number, dpi: number): number {
-  assertPositive(dots, "Dot dimensions");
-  assertPositive(dpi, "DPI");
-  return (dots / dpi) * POINTS_PER_INCH;
-}
-
-export function pointsToDots(points: number, dpi: number): number {
-  assertPositive(points, "PDF dimensions");
-  assertPositive(dpi, "DPI");
-  return (points / POINTS_PER_INCH) * dpi;
+export function pointsToMillimeters(points: number): number {
+  assertPositive(points, "Point dimensions");
+  return (points / POINTS_PER_INCH) * MILLIMETERS_PER_INCH;
 }
 
 function assertPositive(value: number, label: string): void {
@@ -34,12 +21,8 @@ function assertPositive(value: number, label: string): void {
   }
 }
 
-function formatDots(value: number): string {
-  assertPositive(value, "Dot dimensions");
-  return String(Math.round(value));
-}
-
 function formatPoints(value: number): string {
+  assertPositive(value, "Point dimensions");
   return String(Number(value.toFixed(3)));
 }
 
@@ -57,48 +40,41 @@ function getFileArgumentStart(command: string): number {
 }
 
 /**
- * Add a custom page size to a print command. PageSize uses printer dots;
- * media=Custom uses PDF points converted with the printer DPI.
+ * Add a custom page size to a print command using CUPS points. The selected
+ * mode only changes whether the option is PageSize or media.
  */
 export function buildPrintCommand(
   printer: Pick<
     PrinterProfile,
-    | "command"
-    | "mediaWidthDots"
-    | "mediaLengthDots"
-    | "customMediaSizeMode"
-    | "dpi"
+    "command" | "mediaWidthPoints" | "mediaLengthPoints" | "customMediaSizeMode"
   >,
-  dynamicLengthDots?: number
+  dynamicLengthPoints?: number
 ): string {
   const {
     command,
-    mediaWidthDots,
-    mediaLengthDots,
+    mediaWidthPoints,
+    mediaLengthPoints,
     customMediaSizeMode = "pageSize",
   } = printer;
-  if (mediaWidthDots === undefined && mediaLengthDots === undefined) {
+  if (mediaWidthPoints === undefined && mediaLengthPoints === undefined) {
     return command;
   }
-  if (mediaWidthDots === undefined || mediaLengthDots === undefined) {
+  if (mediaWidthPoints === undefined || mediaLengthPoints === undefined) {
     throw new Error("Both media width and length are required.");
   }
 
-  const lengthDots =
-    mediaLengthDots === "dynamic" ? dynamicLengthDots : mediaLengthDots;
-  if (lengthDots === undefined) {
+  const lengthPoints =
+    mediaLengthPoints === "dynamic" ? dynamicLengthPoints : mediaLengthPoints;
+  if (lengthPoints === undefined) {
     throw new Error("Dynamic media length could not be determined.");
   }
 
-  let sizeOption: string;
-  if (customMediaSizeMode === "media") {
-    const dpi = printer.dpi ?? DEFAULT_PRINTER_DPI;
-    const widthPoints = dotsToPoints(mediaWidthDots, dpi);
-    const lengthPoints = dotsToPoints(lengthDots, dpi);
-    sizeOption = `-o media=Custom.${formatPoints(widthPoints)}x${formatPoints(lengthPoints)}`;
-  } else {
-    sizeOption = `-o PageSize=Custom.${formatDots(mediaWidthDots)}x${formatDots(lengthDots)}`;
-  }
+  const width = formatPoints(mediaWidthPoints);
+  const length = formatPoints(lengthPoints);
+  const sizeOption =
+    customMediaSizeMode === "media"
+      ? `-o media=Custom.${width}x${length}`
+      : `-o PageSize=Custom.${width}x${length}`;
 
   const fileStart = getFileArgumentStart(command);
   const prefix = command.slice(0, fileStart);

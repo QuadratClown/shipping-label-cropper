@@ -1,7 +1,6 @@
 import { degrees, PDFDocument } from "pdf-lib";
 import type { PDFPage } from "pdf-lib";
 import type { LabelOrientation } from "./printers";
-import { pointsToDots } from "./print";
 
 export interface PreparePdfForPrintingOptions {
   /** Number of copies of each source page. */
@@ -148,16 +147,16 @@ export async function preparePdfForPrinting(
 }
 
 /**
- * Calculate continuous-roll length in printer dots while preserving the
- * printed PDF's aspect ratio relative to the fixed media width. For mixed-size
- * PDFs, use the largest required length to avoid clipping any label.
+ * Calculate continuous-roll length in CUPS points while preserving the printed
+ * PDF's aspect ratio relative to the fixed media width. PDF dimensions already
+ * use points, so no DPI conversion is needed. For mixed-size PDFs, use the
+ * largest required length to avoid clipping any label.
  */
-export async function getDynamicMediaLengthDots(
+export async function getDynamicMediaLengthPoints(
   bytes: Uint8Array,
-  mediaWidthDots: number,
-  dpi: number
+  mediaWidthPoints: number
 ): Promise<number> {
-  if (!Number.isFinite(mediaWidthDots) || mediaWidthDots <= 0) {
+  if (!Number.isFinite(mediaWidthPoints) || mediaWidthPoints <= 0) {
     throw new Error("Media width must be a positive number.");
   }
 
@@ -169,10 +168,11 @@ export async function getDynamicMediaLengthDots(
 
   const lengthRatios = pages.map((page) => {
     const { width, height } = page.getSize();
-    const widthDots = pointsToDots(width, dpi);
-    const heightDots = pointsToDots(height, dpi);
-    return heightDots / widthDots;
+    if (width <= 0 || height <= 0) {
+      throw new Error("PDF page dimensions must be positive.");
+    }
+    return height / width;
   });
 
-  return mediaWidthDots * Math.max(...lengthRatios);
+  return mediaWidthPoints * Math.max(...lengthRatios);
 }

@@ -1,7 +1,7 @@
 import { isTauri } from "./tauri";
 
 export type LabelOrientation = "portrait" | "landscape";
-export type MediaLengthDots = number | "dynamic";
+export type MediaLengthPoints = number | "dynamic";
 export type CustomMediaSizeMode = "media" | "pageSize";
 
 export interface PrinterProfile {
@@ -15,18 +15,18 @@ export interface PrinterProfile {
   command: string;
   /** Orientation of the label as loaded by this printer. */
   orientation: LabelOrientation;
-  /** Optional custom media width in printer dots. */
-  mediaWidthDots?: number;
-  /** Optional custom media length in printer dots, or dynamic from the PDF. */
-  mediaLengthDots?: MediaLengthDots;
+  /** Optional custom media width in CUPS points. */
+  mediaWidthPoints?: number;
+  /** Optional custom media length in CUPS points, or dynamic from the PDF. */
+  mediaLengthPoints?: MediaLengthPoints;
   /** CUPS option format used for custom media dimensions. */
   customMediaSizeMode?: CustomMediaSizeMode;
-  /** Printer dots per inch used for media dimension conversion. */
-  dpi?: number;
 }
 
 const PRINTERS_KEY = "printers";
 const SELECTED_KEY = "printerId";
+const POINTS_PER_INCH = 72;
+const LEGACY_DEFAULT_DPI = 300;
 
 function isLabelOrientation(value: unknown): value is LabelOrientation {
   return value === "portrait" || value === "landscape";
@@ -38,9 +38,15 @@ function normalizePositiveNumber(value: unknown): number | undefined {
     : undefined;
 }
 
-function normalizeMediaLength(value: unknown): MediaLengthDots | undefined {
+function normalizeMediaLength(value: unknown): MediaLengthPoints | undefined {
   if (value === "dynamic") return "dynamic";
   return normalizePositiveNumber(value);
+}
+
+function legacyDotsToPoints(value: unknown, dpi: number): number | undefined {
+  const dots = normalizePositiveNumber(value);
+  if (dots === undefined) return undefined;
+  return Number(((dots / dpi) * POINTS_PER_INCH).toFixed(3));
 }
 
 function normalizeCustomMediaSizeMode(
@@ -73,22 +79,29 @@ function normalizePrinter(value: unknown): PrinterProfile | null {
     return null;
   }
 
-  const mediaWidthDots = normalizePositiveNumber(printer.mediaWidthDots);
-  const mediaLengthDots = normalizeMediaLength(printer.mediaLengthDots);
+  // Older profiles stored printer dots and DPI. Convert those values once to
+  // CUPS points so their physical dimensions remain unchanged.
+  const legacyDpi = normalizePositiveNumber(printer.dpi) ?? LEGACY_DEFAULT_DPI;
+  const mediaWidthPoints =
+    normalizePositiveNumber(printer.mediaWidthPoints) ??
+    legacyDotsToPoints(printer.mediaWidthDots, legacyDpi);
+  const mediaLengthPoints =
+    normalizeMediaLength(printer.mediaLengthPoints) ??
+    (printer.mediaLengthDots === "dynamic"
+      ? "dynamic"
+      : legacyDotsToPoints(printer.mediaLengthDots, legacyDpi));
   const customMediaSizeMode = normalizeCustomMediaSizeMode(
     printer.customMediaSizeMode
   );
-  const dpi = normalizePositiveNumber(printer.dpi);
 
   return {
     id: printer.id,
     name: printer.name,
     command: printer.command,
     orientation,
-    ...(mediaWidthDots !== undefined ? { mediaWidthDots } : {}),
-    ...(mediaLengthDots !== undefined ? { mediaLengthDots } : {}),
+    ...(mediaWidthPoints !== undefined ? { mediaWidthPoints } : {}),
+    ...(mediaLengthPoints !== undefined ? { mediaLengthPoints } : {}),
     ...(customMediaSizeMode !== undefined ? { customMediaSizeMode } : {}),
-    ...(dpi !== undefined ? { dpi } : {}),
   };
 }
 

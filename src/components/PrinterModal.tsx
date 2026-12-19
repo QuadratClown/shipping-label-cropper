@@ -14,11 +14,7 @@ import type {
   LabelOrientation,
   PrinterProfile,
 } from "@/lib/printers";
-import {
-  DEFAULT_PRINTER_DPI,
-  dotsToMillimeters,
-  millimetersToDots,
-} from "@/lib/print";
+import { millimetersToPoints, pointsToMillimeters } from "@/lib/print";
 import { detectPrinters } from "@/lib/tauri";
 
 const ORIENTATION_OPTIONS = [
@@ -57,7 +53,6 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
   const [mediaLengthMode, setMediaLengthMode] = useState<"fixed" | "dynamic">(
     "fixed"
   );
-  const [dpi, setDpi] = useState("300");
   const [detected, setDetected] = useState<string[] | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -109,7 +104,6 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
     setMediaWidthMm("");
     setMediaLengthMm("");
     setMediaLengthMode("fixed");
-    setDpi("300");
     setDetected(null);
     setDetectError(null);
   };
@@ -129,65 +123,57 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
     setMediaWidthMm("");
     setMediaLengthMm("");
     setMediaLengthMode("fixed");
-    setDpi("300");
     setDetected(null);
     setDetectError(null);
     setEditingId("new");
   };
 
   const startEdit = (printer: PrinterProfile) => {
-    const printerDpi = printer.dpi ?? DEFAULT_PRINTER_DPI;
     setName(printer.name);
     setCommand(printer.command);
     setOrientation(printer.orientation);
     setOrientationOpen(false);
     setCustomMedia(
-      printer.mediaWidthDots !== undefined ||
-        printer.mediaLengthDots !== undefined
+      printer.mediaWidthPoints !== undefined ||
+        printer.mediaLengthPoints !== undefined
     );
     setCustomMediaSizeMode(printer.customMediaSizeMode ?? "pageSize");
     setMediaWidthMm(
-      printer.mediaWidthDots === undefined
+      printer.mediaWidthPoints === undefined
         ? ""
         : String(
-            Number(
-              dotsToMillimeters(printer.mediaWidthDots, printerDpi).toFixed(4)
-            )
+            Number(pointsToMillimeters(printer.mediaWidthPoints).toFixed(4))
           )
     );
     setMediaLengthMm(
-      typeof printer.mediaLengthDots === "number"
+      typeof printer.mediaLengthPoints === "number"
         ? String(
-            Number(
-              dotsToMillimeters(printer.mediaLengthDots, printerDpi).toFixed(4)
-            )
+            Number(pointsToMillimeters(printer.mediaLengthPoints).toFixed(4))
           )
         : ""
     );
     setMediaLengthMode(
-      printer.mediaLengthDots === "dynamic" ? "dynamic" : "fixed"
+      printer.mediaLengthPoints === "dynamic" ? "dynamic" : "fixed"
     );
-    setDpi(printerDpi.toString());
     setDetected(null);
     setDetectError(null);
     setEditingId(printer.id);
   };
 
-  const getDots = (millimeters: string): number | null => {
-    if (!isPositiveInput(millimeters) || !isPositiveInput(dpi)) return null;
-    return millimetersToDots(Number(millimeters), Number(dpi));
+  const getPoints = (millimeters: string): number | null => {
+    if (!isPositiveInput(millimeters)) return null;
+    return millimetersToPoints(Number(millimeters));
   };
-  const mediaWidthDotsValue = getDots(mediaWidthMm);
-  const mediaLengthDotsValue =
-    mediaLengthMode === "fixed" ? getDots(mediaLengthMm) : null;
+  const mediaWidthPointsValue = getPoints(mediaWidthMm);
+  const mediaLengthPointsValue =
+    mediaLengthMode === "fixed" ? getPoints(mediaLengthMm) : null;
 
   const mediaValid =
     !customMedia ||
-    (mediaWidthDotsValue !== null &&
-      mediaWidthDotsValue > 0 &&
-      isPositiveInput(dpi) &&
+    (mediaWidthPointsValue !== null &&
+      mediaWidthPointsValue > 0 &&
       (mediaLengthMode === "dynamic" ||
-        (mediaLengthDotsValue !== null && mediaLengthDotsValue > 0)));
+        (mediaLengthPointsValue !== null && mediaLengthPointsValue > 0)));
 
   const handleSave = () => {
     const trimmedName = name.trim();
@@ -202,14 +188,13 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
     }
 
     const mediaFields = {
-      mediaWidthDots: customMedia ? mediaWidthDotsValue ?? undefined : undefined,
-      mediaLengthDots: customMedia
+      mediaWidthPoints: customMedia ? mediaWidthPointsValue ?? undefined : undefined,
+      mediaLengthPoints: customMedia
         ? mediaLengthMode === "dynamic"
           ? ("dynamic" as const)
-          : mediaLengthDotsValue ?? undefined
+          : mediaLengthPointsValue ?? undefined
         : undefined,
       customMediaSizeMode: customMedia ? customMediaSizeMode : undefined,
-      dpi: customMedia ? Number(dpi) : undefined,
     };
 
     if (editingId === "new") {
@@ -555,75 +540,27 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
                 </label>
                 {customMedia && (
                   <div className="space-y-3">
-                    <fieldset>
-                      <legend className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2">
-                        Custom size format
-                      </legend>
-                      <div className="flex flex-wrap gap-4">
-                        <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300">
-                          <input
-                            type="radio"
-                            name="custom-media-size-mode"
-                            value="pageSize"
-                            checked={customMediaSizeMode === "pageSize"}
-                            onChange={() => setCustomMediaSizeMode("pageSize")}
-                            className="h-4 w-4 border-neutral-300 text-blue-600 focus:ring-blue-500"
-                          />
-                          PageSize (dots)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300">
-                          <input
-                            type="radio"
-                            name="custom-media-size-mode"
-                            value="media"
-                            checked={customMediaSizeMode === "media"}
-                            onChange={() => setCustomMediaSizeMode("media")}
-                            className="h-4 w-4 border-neutral-300 text-blue-600 focus:ring-blue-500"
-                          />
-                          media (PDF points)
-                        </label>
-                      </div>
-                    </fieldset>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label
-                          htmlFor="media-width"
-                          className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
-                        >
-                          Width (mm)
-                        </label>
-                        <input
-                          id="media-width"
-                          type="number"
-                          min={0.1}
-                          step={0.1}
-                          value={mediaWidthMm}
-                          onChange={(event) => setMediaWidthMm(event.target.value)}
-                          className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                        <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                          {mediaWidthDotsValue !== null && mediaWidthDotsValue > 0
-                            ? `≈ ${mediaWidthDotsValue} dots at ${dpi} DPI`
-                            : "Enter a positive width and DPI"}
-                        </p>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="media-dpi"
-                          className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
-                        >
-                          DPI
-                        </label>
-                        <input
-                          id="media-dpi"
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={dpi}
-                          onChange={(event) => setDpi(event.target.value)}
-                          className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
+                    <div>
+                      <label
+                        htmlFor="media-width"
+                        className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
+                      >
+                        Width (mm)
+                      </label>
+                      <input
+                        id="media-width"
+                        type="number"
+                        min={0.1}
+                        step={0.1}
+                        value={mediaWidthMm}
+                        onChange={(event) => setMediaWidthMm(event.target.value)}
+                        className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                        {mediaWidthPointsValue !== null && mediaWidthPointsValue > 0
+                          ? `≈ ${Number(mediaWidthPointsValue.toFixed(3))} CUPS points`
+                          : "Enter a positive width"}
+                      </p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
@@ -667,9 +604,9 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
                             className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                           />
                           <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                            {mediaLengthDotsValue !== null && mediaLengthDotsValue > 0
-                              ? `≈ ${mediaLengthDotsValue} dots at ${dpi} DPI`
-                              : "Enter a positive length and DPI"}
+                            {mediaLengthPointsValue !== null && mediaLengthPointsValue > 0
+                              ? `≈ ${Number(mediaLengthPointsValue.toFixed(3))} CUPS points`
+                              : "Enter a positive length"}
                           </p>
                         </div>
                       ) : (
@@ -680,28 +617,53 @@ const PrinterModal: React.FC<PrinterModalProps> = ({
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400">
                       Width and length are entered in millimetres and converted
-                      to printer dots using DPI.{" "}
+                      to CUPS points.{" "}
                       {customMediaSizeMode === "pageSize" ? (
                         <>
                           Adds <code>-o PageSize=Custom.WIDTHxLENGTH</code> in
-                          printer dots to the print command.
+                          points to the print command.
                         </>
                       ) : (
                         <>
-                          Adds <code>-o media=Custom.WIDTHxLENGTH</code> in PDF
-                          points to the print command.
+                          Adds <code>-o media=Custom.WIDTHxLENGTH</code> in points
+                          to the print command.
                         </>
                       )}{" "}
-                      Dynamic PDF dimensions also use DPI.
+                      Dynamic PDF dimensions use the same units.
                     </p>
                     {!mediaValid && (
                       <p className="text-xs text-red-500 dark:text-red-400">
-                        Enter positive dimensions in millimetres and a positive DPI.
+                        Enter positive dimensions in millimetres.
                       </p>
                     )}
                   </div>
                 )}
               </div>
+
+              {customMedia && (
+                <fieldset className="rounded-lg border border-neutral-200 dark:border-neutral-700 p-3">
+                  <legend className="px-1 font-semibold text-sm text-neutral-700 dark:text-neutral-300">
+                    Compatibility
+                  </legend>
+                  <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300">
+                    <input
+                      type="checkbox"
+                      checked={customMediaSizeMode === "media"}
+                      onChange={(event) =>
+                        setCustomMediaSizeMode(
+                          event.target.checked ? "media" : "pageSize"
+                        )
+                      }
+                      className="h-4 w-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    Use media instead of PageSize
+                  </label>
+                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                    Leave unchecked to use PageSize. Both options use CUPS
+                    points.
+                  </p>
+                </fieldset>
+              )}
 
               <div className="flex gap-2 justify-end pt-2">
                 <button
