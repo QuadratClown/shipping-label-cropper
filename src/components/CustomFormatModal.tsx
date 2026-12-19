@@ -51,7 +51,7 @@ const CustomFormatModal: React.FC<CustomFormatModalProps> = ({
   onClose,
   onFormatAdded,
 }) => {
-  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [, setPdfFile] = useState<File | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [formatName, setFormatName] = useState("");
   const [selectedCropArea, setSelectedCropArea] = useState<{x: number, y: number, width: number, height: number} | null>(null);

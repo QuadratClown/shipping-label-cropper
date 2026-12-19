@@ -6,6 +6,17 @@ import { CloudUpload } from "lucide-react";
 import Cookies from "js-cookie";
 import Footer from "@/components/Footer";
 import CustomFormatModal from "@/components/CustomFormatModal";
+import PrinterModal from "@/components/PrinterModal";
+import {
+  type PrinterProfile,
+  loadPrinters,
+  savePrinters,
+  loadSelectedPrinterId,
+  saveSelectedPrinterId,
+} from "@/lib/printers";
+import { isTauri, printPdf } from "@/lib/tauri";
+import { getDynamicMediaLengthDots, preparePdfForPrinting } from "@/lib/pdf";
+import { buildPrintCommand, DEFAULT_PRINTER_DPI } from "@/lib/print";
 
 interface CropArea {
   x: number;
@@ -26,6 +37,7 @@ interface SelectedPage {
   fileName: string;
 }
 
+const NATIVE_FORMAT = "native";
 const BUILTIN_FORMATS: Record<string, CropArea> = {
   "4x6": { x: 56, y: 53, width: 339, height: 508 },
   "103x199": { x: 0, y: 475, width: 595, height: 308 },
@@ -40,12 +52,53 @@ export default function Page() {
   const [customFormats, setCustomFormats] = useState<CustomFormat[]>([]);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
   const [hoveredPageIndex, setHoveredPageIndex] = useState<number | null>(null);
+  const [tauriMode, setTauriMode] = useState(false);
+  const [printers, setPrinters] = useState<PrinterProfile[]>([]);
+  const [selectedPrinterId, setSelectedPrinterId] = useState<string>("");
+  const [isPrinterModalOpen, setIsPrinterModalOpen] = useState(false);
+  const [printStatus, setPrintStatus] = useState<{
+    tone: "success" | "error";
+    text: string;
+    command?: string;
+  } | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const [printCopies, setPrintCopies] = useState(1);
+
+  useEffect(() => {
+    const tauri = isTauri();
+    setTauriMode(tauri);
+    if (!tauri) return;
+
+    void (async () => {
+      const storedPrinters = await loadPrinters();
+      setPrinters(storedPrinters);
+      const storedPrinterId = await loadSelectedPrinterId();
+      if (
+        storedPrinterId &&
+        storedPrinters.some((p) => p.id === storedPrinterId)
+      ) {
+        setSelectedPrinterId(storedPrinterId);
+      } else if (storedPrinters.length > 0) {
+        setSelectedPrinterId(storedPrinters[0].id);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!printStatus) return;
+    const timer = setTimeout(() => setPrintStatus(null), 8000);
+    return () => clearTimeout(timer);
+  }, [printStatus]);
 
   useEffect(() => {
     let savedFormat = Cookies.get("labelFormat") as string | undefined;
     // Migrate the old preset id
     if (savedFormat === "103x109") {
       savedFormat = "103x199";
+      Cookies.set("labelFormat", savedFormat, { expires: 365 });
+    }
+    if (savedFormat === NATIVE_FORMAT && !isTauri()) {
+      savedFormat = "4x6";
       Cookies.set("labelFormat", savedFormat, { expires: 365 });
     }
     if (savedFormat) {
@@ -76,8 +129,14 @@ export default function Page() {
     format: string,
     formats: CustomFormat[] = customFormats
   ) => {
-    const cropArea = getCropAreaForFormat(format, formats);
-    if (!cropArea) {
+    const isNative = format === NATIVE_FORMAT;
+    if (isNative && !tauriMode) {
+      alert("Native size is only available in the desktop app.");
+      return;
+    }
+
+    const cropArea = isNative ? null : getCropAreaForFormat(format, formats);
+    if (!isNative && !cropArea) {
       alert("Invalid format selected");
       return;
     }
@@ -86,6 +145,18 @@ export default function Page() {
     for (const pageInfo of pages) {
       const file = files[pageInfo.fileIndex];
       const src = await PDFDocument.load(await file.arrayBuffer());
+
+      if (isNative) {
+        // Copy the complete page, including its original size and rotation,
+        // rather than embedding a cropped region.
+        const [nativePage] = await mergedPdf.copyPages(src, [
+          pageInfo.pageIndex,
+        ]);
+        mergedPdf.addPage(nativePage);
+        continue;
+      }
+
+      if (!cropArea) return;
       const srcPage = src.getPage(pageInfo.pageIndex);
       const { width: pw, height: ph } = srcPage.getSize();
 
@@ -196,22 +267,111 @@ export default function Page() {
     }
   };
 
-  const printCroppedPdf = () => {
-    if (!croppedPdf) return;
+  const handlePrintersSaved = (updated: PrinterProfile[]) => {
+    setPrinters(updated);
+    void savePrinters(updated);
+    if (!updated.some((p) => p.id === selectedPrinterId)) {
+      const next = updated.length > 0 ? updated[0].id : "";
+      setSelectedPrinterId(next);
+      void saveSelectedPrinterId(next);
+    }
+  };
 
-    const blob = new Blob([croppedPdf as BlobPart], { type: "application/pdf" });
-    const url = URL.createObjectURL(blob);
+  const printCroppedPdf = async () => {
+    if (!croppedPdf || printing) return;
+    const copies = Number.isFinite(printCopies)
+      ? Math.min(100, Math.max(1, Math.floor(printCopies)))
+      : 1;
 
-    const iframe = document.createElement("iframe");
-    iframe.style.display = "none";
-    iframe.src = url;
+    if (tauriMode) {
+      const printer = printers.find((p) => p.id === selectedPrinterId);
+      if (!printer) {
+        setPrintStatus({
+          tone: "error",
+          text: "No printer selected. Add one under “Manage printers…” first.",
+        });
+        return;
+      }
+      setPrinting(true);
+      setPrintStatus(null);
+      let command: string | null = null;
+      try {
+        const bytes = await preparePdfForPrinting(croppedPdf, {
+          copies,
+          printerOrientation: printer.orientation,
+        });
+        const dynamicLengthDots =
+          printer.mediaLengthDots === "dynamic" &&
+          printer.mediaWidthDots !== undefined
+            ? await getDynamicMediaLengthDots(
+                bytes,
+                printer.mediaWidthDots,
+                printer.dpi ?? DEFAULT_PRINTER_DPI
+              )
+            : undefined;
+        const generatedCommand = buildPrintCommand(printer, dynamicLengthDots);
+        command = generatedCommand;
+        const result = await printPdf(bytes, generatedCommand);
+        if (result.ok) {
+          setPrintStatus({
+            tone: "success",
+            text: `Print job sent to ${printer.name}${
+              copies > 1 ? ` — ${copies} copies of each label` : ""
+            }${result.output ? ` — ${result.output}` : ""}`,
+            command: generatedCommand,
+          });
+        } else {
+          setPrintStatus({
+            tone: "error",
+            text: `Printing failed (exit code ${result.exitCode}): ${
+              result.output || "the print command produced no output"
+            }`,
+            command: generatedCommand,
+          });
+        }
+      } catch (e) {
+        setPrintStatus({
+          tone: "error",
+          text: `Printing failed: ${e}`,
+          command: command ?? undefined,
+        });
+      } finally {
+        setPrinting(false);
+      }
+      return;
+    }
 
-    document.body.appendChild(iframe);
+    setPrinting(true);
+    setPrintStatus(null);
+    try {
+      const bytes = await preparePdfForPrinting(croppedPdf, { copies });
+      const blob = new Blob([bytes as BlobPart], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const iframe = document.createElement("iframe");
+      iframe.style.display = "none";
 
-    iframe.onload = () => {
-      iframe.contentWindow?.print();
-      URL.revokeObjectURL(url);
-    };
+      await new Promise<void>((resolve, reject) => {
+        iframe.onload = () => {
+          try {
+            iframe.contentWindow?.print();
+            resolve();
+          } catch (error) {
+            reject(error);
+          } finally {
+            URL.revokeObjectURL(url);
+            iframe.remove();
+          }
+        };
+        iframe.onerror = () =>
+          reject(new Error("Could not open the print preview"));
+        iframe.src = url;
+        document.body.appendChild(iframe);
+      });
+    } catch (e) {
+      setPrintStatus({ tone: "error", text: `Printing failed: ${e}` });
+    } finally {
+      setPrinting(false);
+    }
   };
 
   return (
@@ -247,8 +407,11 @@ export default function Page() {
               }}
               className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
             >
-              <option value="4x6">DHL A4 (4" × 6")</option>
+              <option value="4x6">DHL A4 (4&quot; × 6&quot;)</option>
               <option value="103x199">DHL A4 (103mm × 199mm)</option>
+              {tauriMode && (
+                <option value={NATIVE_FORMAT}>Native size (no cropping)</option>
+              )}
               {customFormats.map((format) => (
                 <option key={format.id} value={format.id}>
                   {format.name}
@@ -274,7 +437,45 @@ export default function Page() {
               </button>
             )}
           </div>
+          {labelFormat === NATIVE_FORMAT && tauriMode && (
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              Uses each source PDF page at its native size without cropping.
+            </p>
+          )}
         </div>
+
+        {tauriMode && (
+          <div className="w-full flex flex-col gap-3">
+            <label className="font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide">
+              Printer
+            </label>
+            <div className="flex gap-2">
+              <select
+                value={selectedPrinterId}
+                onChange={(e) => {
+                  setSelectedPrinterId(e.target.value);
+                  void saveSelectedPrinterId(e.target.value);
+                }}
+                className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
+              >
+                {printers.length === 0 && (
+                  <option value="">No printers configured</option>
+                )}
+                {printers.map((printer) => (
+                  <option key={printer.id} value={printer.id}>
+                    {printer.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => setIsPrinterModalOpen(true)}
+                className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-3"
+              >
+                Manage printers…
+              </button>
+            </div>
+          </div>
+        )}
 
         <CustomFormatModal
           isOpen={isCustomModalOpen}
@@ -282,6 +483,13 @@ export default function Page() {
             setIsCustomModalOpen(false);
           }}
           onFormatAdded={handleAddCustomFormat}
+        />
+
+        <PrinterModal
+          isOpen={isPrinterModalOpen}
+          onClose={() => setIsPrinterModalOpen(false)}
+          printers={printers}
+          onSave={handlePrintersSaved}
         />
 
         {!croppedPdf && (
@@ -354,6 +562,28 @@ export default function Page() {
               className="w-full h-[600px] border border-neutral-300 dark:border-neutral-600 rounded"
               title="Cropped PDF Preview"
             ></iframe>
+            <div className="flex items-center justify-between gap-4 w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3">
+              <label
+                htmlFor="print-copies"
+                className="font-semibold text-sm text-neutral-700 dark:text-neutral-300"
+              >
+                Copies of each label
+              </label>
+              <input
+                id="print-copies"
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                value={printCopies}
+                onChange={(e) =>
+                  setPrintCopies(
+                    Math.min(100, Math.max(1, Number(e.target.value) || 1))
+                  )
+                }
+                className="w-20 rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
             <div className="flex gap-2 w-full">
               <button
                 onClick={() => {
@@ -374,11 +604,31 @@ export default function Page() {
               </button>
               <button
                 onClick={printCroppedPdf}
-                className="flex-1 rounded-lg bg-blue-500 hover:bg-blue-600 text-white font-semibold text-sm px-4 py-3 transition-colors flex items-center justify-center gap-2 shadow-md"
+                disabled={printing}
+                className="flex-1 rounded-lg bg-blue-500 hover:bg-blue-600 disabled:bg-gray-400 disabled:cursor-not-allowed text-white font-semibold text-sm px-4 py-3 transition-colors flex items-center justify-center gap-2 shadow-md"
               >
-                Print
+                {printing ? "Printing…" : "Print"}
               </button>
             </div>
+            {printStatus && (
+              <div
+                className={`w-full rounded-lg border px-4 py-3 text-sm font-medium ${
+                  printStatus.tone === "success"
+                    ? "border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-900/30 text-green-800 dark:text-green-200"
+                    : "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/30 text-red-800 dark:text-red-200"
+                }`}
+              >
+                {printStatus.text}
+                {printStatus.command && (
+                  <div className="mt-2 border-t border-neutral-300 pt-2 text-left dark:border-neutral-700">
+                    <p className="text-xs font-semibold">Command used:</p>
+                    <code className="mt-1 block whitespace-pre-wrap break-all font-mono text-xs">
+                      {printStatus.command}
+                    </code>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
