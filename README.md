@@ -5,26 +5,30 @@ Some companies distribute shipping labels that are embedded in bigger page sizes
 
 It is based on the [DHL 4x6" Label Cropper](https://github.com/umbertoragone/DHL-4x6-label-cropper) to include custom formats, batch processing and vendors other than DHL. You can choose from predefined formats or define your own cropping format to crop arbitrary shipping labels to size. It allows batch cropping of multiple labels at once and printing directly from the browser.
 
+There is also an desktop app for Linux, which adds additional printing features via CUPS. It handles printers, media formats and automatic rotation. It can also be used for dynamic media sizes such as paper rolls for an receipt printer.
+
 ## Features
 
-- Executes fully local in browser
+- Executes fully local
 - Upload and crop transport labels to size
-  - choose from predefined formats for DHL A4 4"x6" or 103mm x 199mm labels
-  - define custom formats which are stored locally in your browser
+- Custom cropping formats
 - Supports Drag & Drop
 - Supports multiple PDF files at once - all cropped labels will be merged into one file
 - Supports multiple pages per PDF file
-- Easy printing of cropped PDF files, including multiple copies of each label
-- Automatic label rotation when printing to a printer with a different orientation
+- Easy printing of cropped PDF files
+
+For Linux desktop app:
+
+- Native CUPS printing on Linux via `lp`
+- Automatic label rotation when printing to a printer with a different media orientation
 - Native-size labels without cropping in the desktop app
-- Native CUPS printing on Linux via `lp` in the desktop app (bypasses browser printing)
 
 ## Usage
 
 To use the Shipping Label Cropper, follow these steps:
 
 1. Go to the website [quadratclown.github.io/shipping-label-cropper](https://quadratclown.github.io/shipping-label-cropper).
-2. Select your label size or create your own.
+2. Select your label size, or use **Manage formats…** to add, edit or delete your own custom formats.
 3. Open your labels (it works locally in the browser, no data is actually uploaded anywhere)
 4. Download or print the cropped labels
 
@@ -42,7 +46,10 @@ or run `npm run tauri:build` yourself.
 
 ### Configuring printers
 
-Click **Manage printers…** next to the Print button and add a printer:
+Click **Manage printers…** next to the printer selector to open the printer
+manager, then **Add Printer** to create one (the pencil icon edits an existing
+printer, and the pencil next to the printer selector edits the currently
+selected one). Each printer is configured with:
 
 - **Printer Name** – shown in the printer dropdown
 - **Print Command** – a raw shell command (run via `sh -c`) in which `$FILE`
@@ -75,10 +82,7 @@ release builds: `~/.local/share/de.quadratclown.shippinglabelcropper/printers.js
 
 ### Testing
 
-Use Node.js through `nvm`, then run the Vitest unit suite:
-
 ```sh
-nvm install --lts
 npm install
 npm test
 ```

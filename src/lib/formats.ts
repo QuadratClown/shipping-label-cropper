@@ -9,6 +9,8 @@ export interface CustomFormat {
   id: string;
   name: string;
   cropArea: CropArea;
+  /** Zero-based page of the reference PDF the crop was designed on. */
+  sourcePageIndex?: number;
 }
 
 export const BUILTIN_FORMATS: Record<string, CropArea> = {

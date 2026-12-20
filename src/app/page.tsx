@@ -2,12 +2,13 @@
 import React, { useState, useEffect } from "react";
 import { useDropzone } from "react-dropzone";
 import { PDFDocument } from "pdf-lib";
-import { CloudUpload } from "lucide-react";
+import { CloudUpload, Pencil } from "lucide-react";
 import Cookies from "js-cookie";
 import Footer from "@/components/Footer";
 import CustomFormatModal from "@/components/CustomFormatModal";
 import FormatManagerModal from "@/components/FormatManagerModal";
 import PrinterModal from "@/components/PrinterModal";
+import PrinterFormModal from "@/components/PrinterFormModal";
 import {
   type PrinterProfile,
   loadPrinters,
@@ -40,12 +41,19 @@ export default function Page() {
   const [croppedPdfUrl, setCroppedPdfUrl] = useState<string | null>(null);
   const [customFormats, setCustomFormats] = useState<CustomFormat[]>([]);
   const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
+  const [editingFormat, setEditingFormat] = useState<CustomFormat | null>(null);
+  const [customModalNonce, setCustomModalNonce] = useState(0);
   const [isFormatManagerOpen, setIsFormatManagerOpen] = useState(false);
   const [hoveredPageIndex, setHoveredPageIndex] = useState<number | null>(null);
   const [tauriMode, setTauriMode] = useState(false);
   const [printers, setPrinters] = useState<PrinterProfile[]>([]);
   const [selectedPrinterId, setSelectedPrinterId] = useState<string>("");
   const [isPrinterModalOpen, setIsPrinterModalOpen] = useState(false);
+  const [isPrinterFormOpen, setIsPrinterFormOpen] = useState(false);
+  const [editingPrinter, setEditingPrinter] = useState<PrinterProfile | null>(
+    null
+  );
+  const [printerFormNonce, setPrinterFormNonce] = useState(0);
   const [printStatus, setPrintStatus] = useState<{
     tone: "success" | "error";
     text: string;
@@ -202,23 +210,42 @@ export default function Page() {
     await buildPdfFromPages(files, allPages, labelFormat);
   };
 
-  const handleAddCustomFormat = (formatName: string, cropArea: CropArea) => {
-    const newFormat: CustomFormat = {
-      id: `custom-${Date.now()}`,
-      name: formatName,
-      cropArea,
-    };
+  const handleFormatSaved = (
+    formatName: string,
+    cropArea: CropArea,
+    sourcePageIndex: number
+  ) => {
+    let updatedFormats: CustomFormat[];
+    let savedFormatId: string;
 
-    const updatedFormats = [...customFormats, newFormat];
+    if (editingFormat) {
+      savedFormatId = editingFormat.id;
+      updatedFormats = customFormats.map((format) =>
+        format.id === editingFormat.id
+          ? { ...format, name: formatName, cropArea, sourcePageIndex }
+          : format
+      );
+    } else {
+      const newFormat: CustomFormat = {
+        id: `custom-${Date.now()}`,
+        name: formatName,
+        cropArea,
+        sourcePageIndex,
+      };
+      savedFormatId = newFormat.id;
+      updatedFormats = [...customFormats, newFormat];
+    }
+
     setCustomFormats(updatedFormats);
     Cookies.set("customFormats", JSON.stringify(updatedFormats), { expires: 365 });
-    setLabelFormat(newFormat.id);
-    Cookies.set("labelFormat", newFormat.id, { expires: 365 });
+    setLabelFormat(savedFormatId);
+    Cookies.set("labelFormat", savedFormatId, { expires: 365 });
     setIsCustomModalOpen(false);
+    setEditingFormat(null);
 
-    // Rebuild with the new format (pass the updated list, state is not updated yet)
+    // Rebuild with the saved format (pass the updated list, state is not updated yet)
     if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
-      buildPdfFromPages(selectedFiles, selectedPages, newFormat.id, updatedFormats);
+      buildPdfFromPages(selectedFiles, selectedPages, savedFormatId, updatedFormats);
     }
   };
 
@@ -293,6 +320,16 @@ export default function Page() {
       setSelectedPrinterId(next);
       void saveSelectedPrinterId(next);
     }
+  };
+
+  const handlePrinterSaved = (printer: PrinterProfile) => {
+    const exists = printers.some((p) => p.id === printer.id);
+    const updated = exists
+      ? printers.map((p) => (p.id === printer.id ? printer : p))
+      : [...printers, printer];
+    handlePrintersSaved(updated);
+    setIsPrinterFormOpen(false);
+    setEditingPrinter(null);
   };
 
   const printCroppedPdf = async () => {
@@ -395,9 +432,18 @@ export default function Page() {
     <div className="flex flex-col items-center justify-between min-h-screen bg-neutral-100 dark:bg-neutral-900 gap-2 p-8">
       <div className="w-full max-w-2xl flex flex-col items-center justify-center gap-6">
         <div className="flex flex-col items-center justify-center gap-2">
-          <h1 className="text-4xl font-bold text-neutral-800 dark:text-neutral-200">
-            Shipping Label Cropper
-          </h1>
+          <div className="flex items-center justify-center gap-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/icon.png"
+              alt=""
+              aria-hidden="true"
+              className="h-10 w-10 shrink-0 sm:h-12 sm:w-12"
+            />
+            <h1 className="text-4xl font-bold text-neutral-800 dark:text-neutral-200">
+              Shipping Label Cropper
+            </h1>
+          </div>
           <p className="text-neutral-600 dark:text-neutral-400">
             Crop shipping transport labels into a PDF for printing
           </p>
@@ -409,20 +455,16 @@ export default function Page() {
 
           <div className="flex gap-2">
             <select
-              value={labelFormat === "__add_custom__" ? "4x6" : labelFormat}
+              value={labelFormat}
               onChange={async (e) => {
                 const newFormat = e.target.value;
-                if (newFormat === "__add_custom__") {
-                  setIsCustomModalOpen(true);
-                } else {
-                  setLabelFormat(newFormat);
-                  Cookies.set("labelFormat", newFormat, { expires: 365 });
-                  if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
-                    await buildPdfFromPages(selectedFiles, selectedPages, newFormat);
-                  }
+                setLabelFormat(newFormat);
+                Cookies.set("labelFormat", newFormat, { expires: 365 });
+                if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
+                  await buildPdfFromPages(selectedFiles, selectedPages, newFormat);
                 }
               }}
-              className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
+              className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-2 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
             >
               <option value="4x6">DHL A4 (4&quot; × 6&quot;)</option>
               <option value="103x199">DHL A4 (103mm × 199mm)</option>
@@ -434,25 +476,29 @@ export default function Page() {
                   {format.name}
                 </option>
               ))}
-              <option value="__add_custom__">+ Add Custom Format</option>
             </select>
-            {labelFormat.startsWith("custom-") && (
+            {customFormats.some((format) => format.id === labelFormat) && (
               <button
-                onClick={async () => {
-                  const updated = customFormats.filter((f) => f.id !== labelFormat);
-                  setCustomFormats(updated);
-                  Cookies.set("customFormats", JSON.stringify(updated), { expires: 365 });
-                  setLabelFormat("4x6");
-                  Cookies.set("labelFormat", "4x6", { expires: 365 });
-                  if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
-                    await buildPdfFromPages(selectedFiles, selectedPages, "4x6", updated);
-                  }
+                onClick={() => {
+                  const format = customFormats.find((f) => f.id === labelFormat);
+                  if (!format) return;
+                  setEditingFormat(format);
+                  setCustomModalNonce((n) => n + 1);
+                  setIsCustomModalOpen(true);
                 }}
-                className="rounded-lg bg-red-500 hover:bg-red-600 text-white font-semibold text-sm px-3 py-3 transition-colors"
+                title="Edit format"
+                aria-label="Edit format"
+                className="inline-flex items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 p-2"
               >
-                Delete
+                <Pencil size={16} />
               </button>
             )}
+            <button
+              onClick={() => setIsFormatManagerOpen(true)}
+              className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-2"
+            >
+              Manage formats…
+            </button>
           </div>
           {labelFormat === NATIVE_FORMAT && tauriMode && (
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
@@ -473,7 +519,7 @@ export default function Page() {
                   setSelectedPrinterId(e.target.value);
                   void saveSelectedPrinterId(e.target.value);
                 }}
-                className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
+                className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-2 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
               >
                 {printers.length === 0 && (
                   <option value="">No printers configured</option>
@@ -484,9 +530,27 @@ export default function Page() {
                   </option>
                 ))}
               </select>
+              {printers.some((printer) => printer.id === selectedPrinterId) && (
+                <button
+                  onClick={() => {
+                    const printer = printers.find(
+                      (p) => p.id === selectedPrinterId
+                    );
+                    if (!printer) return;
+                    setEditingPrinter(printer);
+                    setPrinterFormNonce((n) => n + 1);
+                    setIsPrinterFormOpen(true);
+                  }}
+                  title="Edit printer"
+                  aria-label="Edit printer"
+                  className="inline-flex items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 p-2"
+                >
+                  <Pencil size={16} />
+                </button>
+              )}
               <button
                 onClick={() => setIsPrinterModalOpen(true)}
-                className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-3"
+                className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-2"
               >
                 Manage printers…
               </button>
@@ -500,17 +564,28 @@ export default function Page() {
           customFormats={customFormats}
           onSave={handleFormatsSaved}
           onAdd={() => {
+            setEditingFormat(null);
+            setCustomModalNonce((n) => n + 1);
+            setIsFormatManagerOpen(false);
+            setIsCustomModalOpen(true);
+          }}
+          onEdit={(format) => {
+            setEditingFormat(format);
+            setCustomModalNonce((n) => n + 1);
             setIsFormatManagerOpen(false);
             setIsCustomModalOpen(true);
           }}
         />
 
         <CustomFormatModal
+          key={customModalNonce}
           isOpen={isCustomModalOpen}
           onClose={() => {
             setIsCustomModalOpen(false);
+            setEditingFormat(null);
           }}
-          onFormatAdded={handleAddCustomFormat}
+          editingFormat={editingFormat}
+          onFormatSaved={handleFormatSaved}
         />
 
         <PrinterModal
@@ -518,6 +593,29 @@ export default function Page() {
           onClose={() => setIsPrinterModalOpen(false)}
           printers={printers}
           onSave={handlePrintersSaved}
+          onAdd={() => {
+            setEditingPrinter(null);
+            setPrinterFormNonce((n) => n + 1);
+            setIsPrinterModalOpen(false);
+            setIsPrinterFormOpen(true);
+          }}
+          onEdit={(printer) => {
+            setEditingPrinter(printer);
+            setPrinterFormNonce((n) => n + 1);
+            setIsPrinterModalOpen(false);
+            setIsPrinterFormOpen(true);
+          }}
+        />
+
+        <PrinterFormModal
+          key={printerFormNonce}
+          isOpen={isPrinterFormOpen}
+          onClose={() => {
+            setIsPrinterFormOpen(false);
+            setEditingPrinter(null);
+          }}
+          editingPrinter={editingPrinter}
+          onSave={handlePrinterSaved}
         />
 
         {!croppedPdf && (
@@ -534,7 +632,7 @@ export default function Page() {
             <p>Drag & Drop PDF files here</p>
             <span>or</span>
             <button className="rounded-lg bg-blue-500 font-semibold text-sm text-white dark:bg-blue-600 dark:text-neutral-200 hover:bg-blue-600 dark:hover:bg-blue-700 shadow-md transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-opacity-75 px-4 py-2">
-              Upload PDF(s)
+              Open PDFs
             </button>
           </div>
         )}
