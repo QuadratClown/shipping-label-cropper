@@ -436,7 +436,7 @@ export default function Page() {
           <div className="flex items-center justify-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={iconUrl}
+              src={iconUrl.src}
               alt=""
               aria-hidden="true"
               className="h-10 w-10 shrink-0 sm:h-12 sm:w-12"
