@@ -1,0 +1,580 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  RectangleHorizontal,
+  RectangleVertical,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import type {
+  CustomMediaSizeMode,
+  LabelOrientation,
+  PrinterProfile,
+} from "@/lib/printers";
+import { millimetersToPoints, pointsToMillimeters } from "@/lib/print";
+import { detectPrinters } from "@/lib/tauri";
+
+const ORIENTATION_OPTIONS = [
+  { value: "portrait", label: "Portrait", Icon: RectangleVertical },
+  { value: "landscape", label: "Landscape", Icon: RectangleHorizontal },
+] as const;
+
+function isPositiveInput(value: string): boolean {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0;
+}
+
+function initialForm(printer: PrinterProfile | null | undefined) {
+  const customMedia =
+    !!printer &&
+    (printer.mediaWidthPoints !== undefined ||
+      printer.mediaLengthPoints !== undefined);
+  return {
+    name: printer?.name ?? "",
+    command: printer?.command ?? "",
+    orientation: (printer?.orientation ?? "portrait") as LabelOrientation,
+    customMedia,
+    customMediaSizeMode: (printer?.customMediaSizeMode ??
+      "pageSize") as CustomMediaSizeMode,
+    mediaWidthMm:
+      printer?.mediaWidthPoints === undefined
+        ? ""
+        : String(
+            Number(pointsToMillimeters(printer.mediaWidthPoints).toFixed(4))
+          ),
+    mediaLengthMm:
+      typeof printer?.mediaLengthPoints === "number"
+        ? String(
+            Number(pointsToMillimeters(printer.mediaLengthPoints).toFixed(4))
+          )
+        : "",
+    mediaLengthMode: (printer?.mediaLengthPoints === "dynamic"
+      ? "dynamic"
+      : "fixed") as "fixed" | "dynamic",
+  };
+}
+
+interface PrinterFormModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  editingPrinter?: PrinterProfile | null;
+  onSave: (printer: PrinterProfile) => void;
+}
+
+const PrinterFormModal: React.FC<PrinterFormModalProps> = ({
+  isOpen,
+  onClose,
+  editingPrinter = null,
+  onSave,
+}) => {
+  const initial = initialForm(editingPrinter);
+  const isEditing = !!editingPrinter;
+
+  const [name, setName] = useState(initial.name);
+  const [command, setCommand] = useState(initial.command);
+  const [orientation, setOrientation] = useState<LabelOrientation>(
+    initial.orientation
+  );
+  const [orientationOpen, setOrientationOpen] = useState(false);
+  const [customMedia, setCustomMedia] = useState(initial.customMedia);
+  const [customMediaSizeMode, setCustomMediaSizeMode] =
+    useState<CustomMediaSizeMode>(initial.customMediaSizeMode);
+  const [mediaWidthMm, setMediaWidthMm] = useState(initial.mediaWidthMm);
+  const [mediaLengthMm, setMediaLengthMm] = useState(initial.mediaLengthMm);
+  const [mediaLengthMode, setMediaLengthMode] = useState<"fixed" | "dynamic">(
+    initial.mediaLengthMode
+  );
+  const [detected, setDetected] = useState<string[] | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const orientationContainerRef = useRef<HTMLDivElement>(null);
+  const orientationButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!orientationOpen) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!orientationContainerRef.current?.contains(event.target as Node)) {
+        setOrientationOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOrientationOpen(false);
+        orientationButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [orientationOpen]);
+
+  useEffect(() => {
+    if (!orientationOpen) return;
+    const selectedOption =
+      orientationContainerRef.current?.querySelector<HTMLButtonElement>(
+        '[role="option"][aria-selected="true"]'
+      );
+    selectedOption?.focus();
+  }, [orientationOpen]);
+
+  const getPoints = (millimeters: string): number | null => {
+    if (!isPositiveInput(millimeters)) return null;
+    return millimetersToPoints(Number(millimeters));
+  };
+  const mediaWidthPointsValue = getPoints(mediaWidthMm);
+  const mediaLengthPointsValue =
+    mediaLengthMode === "fixed" ? getPoints(mediaLengthMm) : null;
+
+  const mediaValid =
+    !customMedia ||
+    (mediaWidthPointsValue !== null &&
+      mediaWidthPointsValue > 0 &&
+      (mediaLengthMode === "dynamic" ||
+        (mediaLengthPointsValue !== null && mediaLengthPointsValue > 0)));
+
+  const commandValid = command.trim().includes("$FILE");
+
+  const handleSave = () => {
+    const trimmedName = name.trim();
+    const trimmedCommand = command.trim();
+    if (
+      !trimmedName ||
+      !trimmedCommand ||
+      !trimmedCommand.includes("$FILE") ||
+      !mediaValid
+    ) {
+      return;
+    }
+
+    const mediaFields = {
+      mediaWidthPoints: customMedia
+        ? mediaWidthPointsValue ?? undefined
+        : undefined,
+      mediaLengthPoints: customMedia
+        ? mediaLengthMode === "dynamic"
+          ? ("dynamic" as const)
+          : mediaLengthPointsValue ?? undefined
+        : undefined,
+      customMediaSizeMode: customMedia ? customMediaSizeMode : undefined,
+    };
+
+    const printer: PrinterProfile = {
+      id: editingPrinter?.id ?? `printer-${Date.now()}`,
+      name: trimmedName,
+      command: trimmedCommand,
+      orientation,
+      ...mediaFields,
+    };
+    onSave(printer);
+  };
+
+  const handleDetect = async () => {
+    setDetecting(true);
+    setDetectError(null);
+    try {
+      setDetected(await detectPrinters());
+    } catch (e) {
+      setDetected(null);
+      setDetectError(String(e));
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const insertPrinterName = (printerName: string) => {
+    setCommand((cmd) => {
+      const trimmed = cmd.trim();
+      // Empty command: generate a complete, valid lp command template.
+      if (!trimmed) {
+        return `lp -d ${printerName} "$FILE"`;
+      }
+      const match = trimmed.match(/(-[dp])\s+\S+/i);
+      if (match) {
+        return trimmed.replace(match[0], `${match[1]} ${printerName}`);
+      }
+      return `${trimmed} -d ${printerName}`;
+    });
+  };
+
+  const selectOrientation = (nextOrientation: LabelOrientation) => {
+    setOrientation(nextOrientation);
+    setOrientationOpen(false);
+    orientationButtonRef.current?.focus();
+  };
+
+  const handleOrientationKeyDown = (
+    event: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    if (!orientationOpen) return;
+
+    const options = Array.from(
+      orientationContainerRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="option"]'
+      ) ?? []
+    );
+    if (options.length === 0) return;
+
+    const currentIndex = options.indexOf(
+      document.activeElement as HTMLButtonElement
+    );
+    let nextIndex: number;
+    if (event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % options.length;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+    options[nextIndex]?.focus();
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white dark:bg-neutral-800 rounded-lg shadow-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+        <div className="flex justify-between items-center p-6 border-b border-neutral-200 dark:border-neutral-700">
+          <h2 className="text-2xl font-bold text-neutral-800 dark:text-neutral-200">
+            {isEditing ? "Edit Printer" : "Add Printer"}
+          </h2>
+          <button
+            onClick={onClose}
+            className="text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
+          >
+            <X size={24} />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4">
+          <div>
+            <label className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2">
+              Printer Name
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g., BP730 ZPL"
+              className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-4 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2">
+              Print Command
+            </label>
+            <textarea
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+              placeholder={'lp -d BP730_ZPL -o PageSize=Custom.292x564 "$FILE"'}
+              rows={3}
+              spellCheck={false}
+              className={`w-full rounded-lg border bg-white dark:bg-neutral-700 px-4 py-2 text-sm font-mono text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                command.trim() && !commandValid
+                  ? "border-red-400 dark:border-red-700"
+                  : "border-neutral-300 dark:border-neutral-600"
+              }`}
+            />
+            <p
+              className={`mt-1 text-xs ${
+                commandValid
+                  ? "text-neutral-500 dark:text-neutral-400"
+                  : "text-red-500 dark:text-red-400"
+              }`}
+            >
+              {commandValid
+                ? "$FILE is replaced with the path of the PDF to print. The command runs via sh -c."
+                : "The command must contain the $FILE placeholder."}
+            </p>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2">
+              Detect CUPS Printers
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDetect}
+                disabled={detecting}
+                className="inline-flex items-center gap-2 rounded-lg border border-neutral-300 dark:border-neutral-600 px-3 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw size={14} className={detecting ? "animate-spin" : ""} />
+                {detecting ? "Detecting…" : "Detect Printers"}
+              </button>
+              {detectError && (
+                <span className="text-xs text-red-500 dark:text-red-400">
+                  {detectError}
+                </span>
+              )}
+              {detected && detected.length === 0 && (
+                <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                  No printers found.
+                </span>
+              )}
+              {detected?.map((printerName) => (
+                <button
+                  key={printerName}
+                  type="button"
+                  onClick={() => insertPrinterName(printerName)}
+                  title={`Insert "${printerName}" (creates an lp command if the field is empty)`}
+                  className="rounded-full border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/30 px-3 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
+                >
+                  {printerName}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label
+              id="label-orientation"
+              className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
+            >
+              Label Orientation
+            </label>
+            <div
+              ref={orientationContainerRef}
+              className="relative"
+              onKeyDown={handleOrientationKeyDown}
+            >
+              <button
+                ref={orientationButtonRef}
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={orientationOpen}
+                aria-controls="orientation-options"
+                aria-labelledby="label-orientation"
+                onClick={() => setOrientationOpen((open) => !open)}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    setOrientationOpen(true);
+                  }
+                }}
+                className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-4 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500 flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2">
+                  {orientation === "portrait" ? (
+                    <RectangleVertical size={16} aria-hidden="true" />
+                  ) : (
+                    <RectangleHorizontal size={16} aria-hidden="true" />
+                  )}
+                  {orientation === "portrait" ? "Portrait" : "Landscape"}
+                </span>
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  className={orientationOpen ? "rotate-180" : ""}
+                />
+              </button>
+              {orientationOpen && (
+                <div
+                  id="orientation-options"
+                  role="listbox"
+                  aria-labelledby="label-orientation"
+                  className="absolute bottom-full z-20 mb-1 w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 shadow-lg overflow-hidden"
+                >
+                  {ORIENTATION_OPTIONS.map(({ value, label, Icon }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="option"
+                      aria-selected={orientation === value}
+                      tabIndex={orientation === value ? 0 : -1}
+                      onClick={() => selectOrientation(value)}
+                      className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
+                        orientation === value
+                          ? "bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-200"
+                          : "text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-600"
+                      }`}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                      <span className="flex-1">{label}</span>
+                      {orientation === value && (
+                        <Check size={16} aria-hidden="true" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+              The app rotates each label automatically when its orientation
+              differs from this printer setting.
+            </p>
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-neutral-200 dark:border-neutral-700 p-3">
+            <label className="flex items-center gap-2 font-semibold text-sm text-neutral-700 dark:text-neutral-300">
+              <input
+                type="checkbox"
+                checked={customMedia}
+                onChange={(event) => setCustomMedia(event.target.checked)}
+                className="h-4 w-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+              />
+              Use custom media size
+            </label>
+            {customMedia && (
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="media-width"
+                    className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
+                  >
+                    Width (mm)
+                  </label>
+                  <input
+                    id="media-width"
+                    type="number"
+                    min={0.1}
+                    step={0.1}
+                    value={mediaWidthMm}
+                    onChange={(event) => setMediaWidthMm(event.target.value)}
+                    className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                    {mediaWidthPointsValue !== null && mediaWidthPointsValue > 0
+                      ? `≈ ${Number(mediaWidthPointsValue.toFixed(3))} CUPS points`
+                      : "Enter a positive width"}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="media-length-mode"
+                      className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
+                    >
+                      Length
+                    </label>
+                    <select
+                      id="media-length-mode"
+                      value={mediaLengthMode}
+                      onChange={(event) =>
+                        setMediaLengthMode(
+                          event.target.value as "fixed" | "dynamic"
+                        )
+                      }
+                      className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="fixed">Fixed</option>
+                      <option value="dynamic">Dynamic</option>
+                    </select>
+                  </div>
+                  {mediaLengthMode === "fixed" ? (
+                    <div>
+                      <label
+                        htmlFor="media-length"
+                        className="block font-semibold text-sm text-neutral-700 dark:text-neutral-300 mb-2"
+                      >
+                        Length (mm)
+                      </label>
+                      <input
+                        id="media-length"
+                        type="number"
+                        min={0.1}
+                        step={0.1}
+                        value={mediaLengthMm}
+                        onChange={(event) =>
+                          setMediaLengthMm(event.target.value)
+                        }
+                        className="w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                        {mediaLengthPointsValue !== null && mediaLengthPointsValue > 0
+                          ? `≈ ${Number(mediaLengthPointsValue.toFixed(3))} CUPS points`
+                          : "Enter a positive length"}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 self-end pb-2">
+                      Preserves the PDF aspect ratio using the fixed width.
+                    </p>
+                  )}
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Width and length are entered in millimetres and converted
+                  to CUPS points.{" "}
+                  {customMediaSizeMode === "pageSize" ? (
+                    <>
+                      Adds <code>-o PageSize=Custom.WIDTHxLENGTH</code> in
+                      points to the print command.
+                    </>
+                  ) : (
+                    <>
+                      Adds <code>-o media=Custom.WIDTHxLENGTH</code> in points
+                      to the print command.
+                    </>
+                  )}{" "}
+                  Dynamic PDF dimensions use the same units.
+                </p>
+                {!mediaValid && (
+                  <p className="text-xs text-red-500 dark:text-red-400">
+                    Enter positive dimensions in millimetres.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {customMedia && (
+            <fieldset className="rounded-lg border border-neutral-200 dark:border-neutral-700 p-3">
+              <legend className="px-1 font-semibold text-sm text-neutral-700 dark:text-neutral-300">
+                Compatibility
+              </legend>
+              <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300">
+                <input
+                  type="checkbox"
+                  checked={customMediaSizeMode === "media"}
+                  onChange={(event) =>
+                    setCustomMediaSizeMode(
+                      event.target.checked ? "media" : "pageSize"
+                    )
+                  }
+                  className="h-4 w-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                />
+                Use media instead of PageSize
+              </label>
+              <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                Leave unchecked to use PageSize. Both options use CUPS
+                points.
+              </p>
+            </fieldset>
+          )}
+
+          <div className="flex gap-2 justify-end pt-2">
+            <button
+              onClick={onClose}
+              className="rounded-lg border border-neutral-300 dark:border-neutral-600 px-4 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-700 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={
+                !name.trim() || !command.trim() || !commandValid || !mediaValid
+              }
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed font-semibold text-sm text-white px-4 py-2 transition-colors"
+            >
+              {isEditing ? "Save Changes" : "Add Printer"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default PrinterFormModal;
