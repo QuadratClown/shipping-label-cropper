@@ -1,3 +1,5 @@
+export const NATIVE_FORMAT = "native";
+
 export interface CropArea {
   x: number;
   y: number;
