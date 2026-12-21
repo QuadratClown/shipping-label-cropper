@@ -809,7 +809,7 @@ export default function Page() {
         />
 
         <CustomFormatModal
-          key={customModalNonce}
+          key={`custom-format-${customModalNonce}`}
           isOpen={isCustomModalOpen}
           onClose={() => {
             setIsCustomModalOpen(false);
@@ -839,7 +839,7 @@ export default function Page() {
         />
 
         <PrinterFormModal
-          key={printerFormNonce}
+          key={`printer-form-${printerFormNonce}`}
           isOpen={isPrinterFormOpen}
           onClose={() => {
             setIsPrinterFormOpen(false);
@@ -873,7 +873,7 @@ export default function Page() {
         />
 
         <PresetFormModal
-          key={presetFormNonce}
+          key={`preset-form-${presetFormNonce}`}
           isOpen={isPresetFormOpen}
           onClose={() => {
             setIsPresetFormOpen(false);
