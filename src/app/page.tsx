@@ -3,13 +3,18 @@ import React, { useState, useEffect } from "react";
 import iconUrl from "./icon.png";
 import { useDropzone } from "react-dropzone";
 import { PDFDocument } from "pdf-lib";
-import { CloudUpload, Pencil } from "lucide-react";
+import { CloudUpload, Pencil, Save } from "lucide-react";
 import Cookies from "js-cookie";
 import Footer from "@/components/Footer";
+import Toast from "@/components/Toast";
 import CustomFormatModal from "@/components/CustomFormatModal";
 import FormatManagerModal from "@/components/FormatManagerModal";
 import PrinterModal from "@/components/PrinterModal";
 import PrinterFormModal from "@/components/PrinterFormModal";
+import PresetManagerModal from "@/components/PresetManagerModal";
+import PresetFormModal, {
+  type PresetFormMode,
+} from "@/components/PresetFormModal";
 import {
   type PrinterProfile,
   loadPrinters,
@@ -22,9 +27,17 @@ import { getDynamicMediaLengthPoints, preparePdfForPrinting } from "@/lib/pdf";
 import { buildPrintCommand } from "@/lib/print";
 import {
   BUILTIN_FORMATS,
+  BUILTIN_FORMAT_OPTIONS,
+  NATIVE_FORMAT,
   type CropArea,
   type CustomFormat,
 } from "@/lib/formats";
+import {
+  loadPresets,
+  resolvePresetMatch,
+  savePresets,
+  type Preset,
+} from "@/lib/presets";
 
 interface SelectedPage {
   fileIndex: number;
@@ -32,7 +45,12 @@ interface SelectedPage {
   fileName: string;
 }
 
-const NATIVE_FORMAT = "native";
+const TOAST_DURATION_MS = 8000;
+const LAYOUT_GAP = "1.25rem";
+const PRINT_COUNTER_GAP = "0.5rem";
+
+const ICON_BUTTON_CLASSES =
+  "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 p-0 text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:disabled:border-neutral-700 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-500 shadow-md transition-colors duration-200 disabled:cursor-not-allowed";
 
 export default function Page() {
   const [labelFormat, setLabelFormat] = useState<string>("4x6");
@@ -55,6 +73,17 @@ export default function Page() {
     null
   );
   const [printerFormNonce, setPrinterFormNonce] = useState(0);
+  const [presets, setPresets] = useState<Preset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [isPresetManagerOpen, setIsPresetManagerOpen] = useState(false);
+  const [isPresetFormOpen, setIsPresetFormOpen] = useState(false);
+  const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
+  const [presetFormMode, setPresetFormMode] = useState<PresetFormMode>("create");
+  const [presetFormNonce, setPresetFormNonce] = useState(0);
+  const [presetStatus, setPresetStatus] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
   const [printStatus, setPrintStatus] = useState<{
     tone: "success" | "error";
     text: string;
@@ -71,6 +100,8 @@ export default function Page() {
     void (async () => {
       const storedPrinters = await loadPrinters();
       setPrinters(storedPrinters);
+      const storedPresets = await loadPresets();
+      setPresets(storedPresets);
       const storedPrinterId = await loadSelectedPrinterId();
       if (
         storedPrinterId &&
@@ -82,12 +113,6 @@ export default function Page() {
       }
     })();
   }, []);
-
-  useEffect(() => {
-    if (!printStatus) return;
-    const timer = setTimeout(() => setPrintStatus(null), 8000);
-    return () => clearTimeout(timer);
-  }, [printStatus]);
 
   useEffect(() => {
     let savedFormat = Cookies.get("labelFormat") as string | undefined;
@@ -120,6 +145,31 @@ export default function Page() {
   ): CropArea | null => {
     if (BUILTIN_FORMATS[format]) return BUILTIN_FORMATS[format];
     return formats.find((f) => f.id === format)?.cropArea ?? null;
+  };
+
+  const isFormatAvailable = (
+    format: string,
+    formats: CustomFormat[] = customFormats
+  ): boolean =>
+    format === NATIVE_FORMAT || getCropAreaForFormat(format, formats) !== null;
+
+  const applyPresetSelections = (preset: Preset): boolean => {
+    const printer = printers.find((candidate) => candidate.id === preset.printerId);
+    if (!printer || !isFormatAvailable(preset.formatId)) {
+      setPresetStatus({
+        tone: "error",
+        text: `Preset “${preset.name}” cannot be applied because its format or printer is missing.`,
+      });
+      return false;
+    }
+
+    setLabelFormat(preset.formatId);
+    Cookies.set("labelFormat", preset.formatId, { expires: 365 });
+    setSelectedPrinterId(preset.printerId);
+    void saveSelectedPrinterId(preset.printerId);
+    setSelectedPresetId(preset.id);
+    setPresetStatus(null);
+    return true;
   };
 
   const buildPdfFromPages = async (
@@ -192,7 +242,14 @@ export default function Page() {
     setCroppedPdfUrl(URL.createObjectURL(blob));
   };
 
-  const cropPdf = async (files: File[]) => {
+  const applyPreset = async (preset: Preset) => {
+    if (!applyPresetSelections(preset)) return;
+    if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
+      await buildPdfFromPages(selectedFiles, selectedPages, preset.formatId);
+    }
+  };
+
+  const cropPdf = async (files: File[], format: string = labelFormat) => {
     // Collect all pages of all files
     const allPages: SelectedPage[] = [];
     for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
@@ -208,7 +265,7 @@ export default function Page() {
       }
     }
     setSelectedPages(allPages);
-    await buildPdfFromPages(files, allPages, labelFormat);
+    await buildPdfFromPages(files, allPages, format);
   };
 
   const handleFormatSaved = (
@@ -240,6 +297,8 @@ export default function Page() {
     setCustomFormats(updatedFormats);
     Cookies.set("customFormats", JSON.stringify(updatedFormats), { expires: 365 });
     setLabelFormat(savedFormatId);
+    setSelectedPresetId("");
+    setPresetStatus(null);
     Cookies.set("labelFormat", savedFormatId, { expires: 365 });
     setIsCustomModalOpen(false);
     setEditingFormat(null);
@@ -260,6 +319,8 @@ export default function Page() {
     const nextFormat = selectedFormatMissing ? "4x6" : labelFormat;
     if (nextFormat !== labelFormat) {
       setLabelFormat(nextFormat);
+      setSelectedPresetId("");
+      setPresetStatus(null);
       Cookies.set("labelFormat", nextFormat, { expires: 365 });
     }
 
@@ -289,8 +350,34 @@ export default function Page() {
     }
 
     if (files.length > 0) {
+      let effectiveFormat = labelFormat;
+      setSelectedPresetId("");
+      setPresetStatus(null);
+
+      if (tauriMode) {
+        const match = resolvePresetMatch(
+          files.map((file) => file.name),
+          presets
+        );
+        if (match.status === "unique") {
+          if (applyPresetSelections(match.preset)) {
+            effectiveFormat = match.preset.formatId;
+            setPresetStatus({
+              tone: "success",
+              text: `Applied preset “${match.preset.name}”.`,
+            });
+          }
+        } else if (match.status === "ambiguous") {
+          const names = match.matches.map((preset) => preset.name).join(", ");
+          setPresetStatus({
+            tone: "error",
+            text: `Multiple presets match this file batch (${names}). No preset was auto-applied.`,
+          });
+        }
+      }
+
       setFiles(files);
-      await cropPdf(files);
+      await cropPdf(files, effectiveFormat);
     }
   };
 
@@ -319,6 +406,8 @@ export default function Page() {
     if (!updated.some((p) => p.id === selectedPrinterId)) {
       const next = updated.length > 0 ? updated[0].id : "";
       setSelectedPrinterId(next);
+      setSelectedPresetId("");
+      setPresetStatus(null);
       void saveSelectedPrinterId(next);
     }
   };
@@ -331,6 +420,72 @@ export default function Page() {
     handlePrintersSaved(updated);
     setIsPrinterFormOpen(false);
     setEditingPrinter(null);
+  };
+
+  const handlePresetsSaved = (updated: Preset[]) => {
+    setPresets(updated);
+    void savePresets(updated);
+    if (selectedPresetId && !updated.some((preset) => preset.id === selectedPresetId)) {
+      setSelectedPresetId("");
+    }
+  };
+
+  const handlePresetSaved = (preset: Preset) => {
+    const exists = presets.some((candidate) => candidate.id === preset.id);
+    const updated = exists
+      ? presets.map((candidate) => (candidate.id === preset.id ? preset : candidate))
+      : [...presets, preset];
+    handlePresetsSaved(updated);
+    if (presetFormMode === "save") {
+      setSelectedPresetId(preset.id);
+      setPresetStatus({
+        tone: "success",
+        text: `Saved preset “${preset.name}”.`,
+      });
+    } else if (
+      presetFormMode === "edit" &&
+      editingPreset?.id === selectedPresetId
+    ) {
+      setSelectedPresetId("");
+      setPresetStatus(null);
+    }
+    setIsPresetFormOpen(false);
+    setEditingPreset(null);
+    setPresetFormMode("create");
+  };
+
+  const handleSaveAsPreset = () => {
+    const printer = printers.find(
+      (candidate) => candidate.id === selectedPrinterId
+    );
+    if (!printer || !isFormatAvailable(labelFormat)) {
+      setPresetStatus({
+        tone: "error",
+        text: "Select a valid label format and printer before saving a preset.",
+      });
+      return;
+    }
+
+    const formatName =
+      labelFormat === NATIVE_FORMAT
+        ? "Native size (no cropping)"
+        : BUILTIN_FORMAT_OPTIONS.find((format) => format.id === labelFormat)
+            ?.name ??
+          customFormats.find((format) => format.id === labelFormat)?.name ??
+          labelFormat;
+    const fileName = selectedFiles?.[0]?.name;
+
+    setEditingPreset({
+      id: `preset-${Date.now()}`,
+      name: `${formatName} -> ${printer.name}`,
+      formatId: labelFormat,
+      printerId: selectedPrinterId,
+      ...(fileName ? { fileNamePattern: fileName } : {}),
+    });
+    setPresetFormMode("save");
+    setPresetFormNonce((nonce) => nonce + 1);
+    setPresetStatus(null);
+    setIsPresetFormOpen(true);
   };
 
   const printCroppedPdf = async () => {
@@ -430,9 +585,15 @@ export default function Page() {
   };
 
   return (
-    <div className="flex flex-col items-center justify-between min-h-screen bg-neutral-100 dark:bg-neutral-900 gap-2 p-8">
-      <div className="w-full max-w-2xl flex flex-col items-center justify-center gap-6">
-        <div className="flex flex-col items-center justify-center gap-2">
+    <div
+      className="flex h-screen flex-col items-center bg-neutral-100 dark:bg-neutral-900 p-4 overflow-hidden"
+      style={{ gap: LAYOUT_GAP }}
+    >
+      <div
+        className="w-full max-w-4xl flex min-h-0 flex-1 flex-col items-center"
+        style={{ gap: LAYOUT_GAP }}
+      >
+        <div className="flex shrink-0 flex-col items-center justify-center gap-2">
           <div className="flex items-center justify-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -449,23 +610,90 @@ export default function Page() {
             Crop shipping transport labels into a PDF for printing
           </p>
         </div>
-        <div className="w-full flex flex-col gap-3">
-          <label className="font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide">
+        {tauriMode && (
+          <div className="w-full shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="preset-select"
+                className="w-32 shrink-0 whitespace-nowrap font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide"
+              >
+                Preset
+              </label>
+              <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+                <select
+                  id="preset-select"
+                  value={selectedPresetId}
+                  onChange={(event) => {
+                    const preset = presets.find(
+                      (candidate) => candidate.id === event.target.value
+                    );
+                    if (preset) {
+                      void applyPreset(preset);
+                    } else {
+                      setSelectedPresetId("");
+                      setPresetStatus(null);
+                    }
+                  }}
+                  className={`min-w-0 flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 h-10 px-3 py-0 text-sm font-medium ${
+                    selectedPresetId
+                      ? "text-neutral-900 dark:text-neutral-100"
+                      : "text-neutral-400 dark:text-neutral-500"
+                  } shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500`}
+                >
+                  <option
+                    value=""
+                    disabled
+                    className="text-neutral-400 dark:text-neutral-500"
+                  >
+                    none
+                  </option>
+                  {presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleSaveAsPreset}
+                  disabled={!selectedPrinterId || !isFormatAvailable(labelFormat)}
+                  title="Save as preset"
+                  aria-label="Save as preset"
+                  className={ICON_BUTTON_CLASSES}
+                >
+                  <Save size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPresetManagerOpen(true)}
+                  className="inline-flex shrink-0 items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 h-10 px-3 py-0"
+                >
+                  Manage presets…
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="w-full shrink-0 flex flex-wrap items-center gap-2">
+          <label className="w-32 shrink-0 whitespace-nowrap font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide">
             Label Format
           </label>
 
-          <div className="flex gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap gap-2">
             <select
               value={labelFormat}
               onChange={async (e) => {
                 const newFormat = e.target.value;
                 setLabelFormat(newFormat);
+                setSelectedPresetId("");
+                setPresetStatus(null);
                 Cookies.set("labelFormat", newFormat, { expires: 365 });
                 if (selectedFiles && selectedFiles.length > 0 && selectedPages.length > 0) {
                   await buildPdfFromPages(selectedFiles, selectedPages, newFormat);
                 }
               }}
-              className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-2 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
+              className="min-w-0 flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 h-10 px-3 py-0 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
             >
               <option value="4x6">DHL A4 (4&quot; × 6&quot;)</option>
               <option value="103x199">DHL A4 (103mm × 199mm)</option>
@@ -478,49 +706,51 @@ export default function Page() {
                 </option>
               ))}
             </select>
-            {customFormats.some((format) => format.id === labelFormat) && (
-              <button
-                onClick={() => {
-                  const format = customFormats.find((f) => f.id === labelFormat);
-                  if (!format) return;
-                  setEditingFormat(format);
-                  setCustomModalNonce((n) => n + 1);
-                  setIsCustomModalOpen(true);
-                }}
-                title="Edit format"
-                aria-label="Edit format"
-                className="inline-flex items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 p-2"
-              >
-                <Pencil size={16} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                const format = customFormats.find((f) => f.id === labelFormat);
+                if (!format) return;
+                setEditingFormat(format);
+                setCustomModalNonce((n) => n + 1);
+                setIsCustomModalOpen(true);
+              }}
+              disabled={!customFormats.some((format) => format.id === labelFormat)}
+              title="Edit format"
+              aria-label="Edit format"
+              className={ICON_BUTTON_CLASSES}
+            >
+              <Pencil size={16} />
+            </button>
             <button
               onClick={() => setIsFormatManagerOpen(true)}
-              className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-2"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 h-10 px-3 py-0"
             >
               Manage formats…
             </button>
           </div>
           {labelFormat === NATIVE_FORMAT && tauriMode && (
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            <p className="w-full text-xs text-neutral-500 dark:text-neutral-400">
               Uses each source PDF page at its native size without cropping.
             </p>
           )}
         </div>
 
         {tauriMode && (
-          <div className="w-full flex flex-col gap-3">
-            <label className="font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide">
+          <div className="w-full shrink-0 flex flex-wrap items-center gap-2">
+            <label className="w-32 shrink-0 whitespace-nowrap font-semibold text-sm text-neutral-700 dark:text-neutral-300 uppercase tracking-wide">
               Printer
             </label>
-            <div className="flex gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-2">
               <select
                 value={selectedPrinterId}
                 onChange={(e) => {
                   setSelectedPrinterId(e.target.value);
+                  setSelectedPresetId("");
+                  setPresetStatus(null);
                   void saveSelectedPrinterId(e.target.value);
                 }}
-                className="flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-2 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
+                className="min-w-0 flex-1 rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 h-10 px-3 py-0 text-sm font-medium text-neutral-900 dark:text-neutral-100 shadow-sm transition-all duration-200 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-opacity-50 focus:border-blue-500"
               >
                 {printers.length === 0 && (
                   <option value="">No printers configured</option>
@@ -531,27 +761,27 @@ export default function Page() {
                   </option>
                 ))}
               </select>
-              {printers.some((printer) => printer.id === selectedPrinterId) && (
-                <button
-                  onClick={() => {
-                    const printer = printers.find(
-                      (p) => p.id === selectedPrinterId
-                    );
-                    if (!printer) return;
-                    setEditingPrinter(printer);
-                    setPrinterFormNonce((n) => n + 1);
-                    setIsPrinterFormOpen(true);
-                  }}
-                  title="Edit printer"
-                  aria-label="Edit printer"
-                  className="inline-flex items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 p-2"
-                >
-                  <Pencil size={16} />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const printer = printers.find(
+                    (p) => p.id === selectedPrinterId
+                  );
+                  if (!printer) return;
+                  setEditingPrinter(printer);
+                  setPrinterFormNonce((n) => n + 1);
+                  setIsPrinterFormOpen(true);
+                }}
+                disabled={!printers.some((printer) => printer.id === selectedPrinterId)}
+                title="Edit printer"
+                aria-label="Edit printer"
+                className={ICON_BUTTON_CLASSES}
+              >
+                <Pencil size={16} />
+              </button>
               <button
                 onClick={() => setIsPrinterModalOpen(true)}
-                className="rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 px-4 py-2"
+                className="inline-flex shrink-0 items-center justify-center rounded-lg border-2 border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 font-semibold text-sm text-neutral-700 dark:text-neutral-300 hover:border-blue-400 dark:hover:border-blue-500 shadow-md transition-colors duration-200 h-10 px-3 py-0"
               >
                 Manage printers…
               </button>
@@ -619,85 +849,178 @@ export default function Page() {
           onSave={handlePrinterSaved}
         />
 
-        {!croppedPdf && (
+        <PresetManagerModal
+          isOpen={isPresetManagerOpen}
+          onClose={() => setIsPresetManagerOpen(false)}
+          presets={presets}
+          customFormats={customFormats}
+          printers={printers}
+          onSave={handlePresetsSaved}
+          onAdd={() => {
+            setEditingPreset(null);
+            setPresetFormMode("create");
+            setPresetFormNonce((nonce) => nonce + 1);
+            setIsPresetManagerOpen(false);
+            setIsPresetFormOpen(true);
+          }}
+          onEdit={(preset) => {
+            setEditingPreset(preset);
+            setPresetFormMode("edit");
+            setPresetFormNonce((nonce) => nonce + 1);
+            setIsPresetManagerOpen(false);
+            setIsPresetFormOpen(true);
+          }}
+        />
+
+        <PresetFormModal
+          key={presetFormNonce}
+          isOpen={isPresetFormOpen}
+          onClose={() => {
+            setIsPresetFormOpen(false);
+            setEditingPreset(null);
+            setPresetFormMode("create");
+          }}
+          editingPreset={editingPreset}
+          mode={presetFormMode}
+          customFormats={customFormats}
+          printers={printers}
+          onSave={handlePresetSaved}
+        />
+
+        <div
+          className="flex min-h-0 w-full flex-1 flex-col"
+          style={{ gap: LAYOUT_GAP }}
+        >
           <div
-            {...getRootProps()}
-            className={`flex flex-col items-center justify-center w-full border-2 border-dashed rounded-lg text-center text-sm cursor-pointer backdrop-blur-sm gap-4 mt-12 p-6 transition-colors duration-200 ${
-              isDragActive
-                ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 dark:border-blue-400"
-                : "border-neutral-400 dark:border-neutral-600 bg-white dark:bg-neutral-800 text-neutral-500"
-            }`}
+            className="flex min-h-0 w-full flex-1 flex-col md:flex-row"
+            style={{ gap: LAYOUT_GAP }}
           >
-            <input {...getInputProps({ accept: "application/pdf" })} />
-            <CloudUpload className="text-5xl text-neutral-500 w-10 h-10" />
-            <p>Drag & Drop PDF files here</p>
-            <span>or</span>
-            <button className="rounded-lg bg-blue-500 font-semibold text-sm text-white dark:bg-blue-600 dark:text-neutral-200 hover:bg-blue-600 dark:hover:bg-blue-700 shadow-md transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-opacity-75 px-4 py-2">
-              Open PDFs
-            </button>
-          </div>
-        )}
-        {selectedFiles && selectedFiles.length > 0 && (
-          <div className="text-center text-neutral-700 dark:text-neutral-300 mt-4 w-full">
-            <p>Selected Pages:</p>
-            <div className="flex flex-wrap justify-center gap-2 mt-2">
-              {selectedPages.map((page, i) => (
-                <div
-                  key={i}
-                  className="relative group"
-                  onMouseEnter={() => setHoveredPageIndex(i)}
-                  onMouseLeave={() => setHoveredPageIndex(null)}
-                >
+          {selectedFiles && selectedFiles.length > 0 && (
+            <aside className="flex w-full shrink-0 flex-col rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 p-3 md:w-64">
+              <p className="shrink-0 text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                Selected Pages:
+              </p>
+              <div className="mt-2 flex max-h-32 min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1 md:max-h-none">
+                {selectedPages.map((page, i) => (
                   <div
-                    className={`rounded-lg px-4 pr-8 py-2 text-sm font-medium shadow-sm w-full transition-colors ${
-                      hoveredPageIndex === i
-                        ? "bg-blue-200 dark:bg-blue-700 text-blue-900 dark:text-blue-100"
-                        : "bg-neutral-200 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200"
-                    }`}
+                    key={i}
+                    className="relative group min-w-0 shrink-0"
+                    onMouseEnter={() => setHoveredPageIndex(i)}
+                    onMouseLeave={() => setHoveredPageIndex(null)}
                   >
-                    {page.fileName} - Page {page.pageIndex + 1}
-                  </div>
-                  <button
-                    onClick={() => {
-                      const newPages = selectedPages.filter((_, index) => index !== i);
-                      setSelectedPages(newPages);
-                      if (newPages.length === 0) {
-                        setCroppedPdf(null);
-                        setCroppedPdfUrl(null);
-                      } else {
-                        buildPdfFromPages(selectedFiles, newPages, labelFormat);
-                      }
-                    }}
-                    className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 hover:scale-110"
-                  >
-                    <div className="bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold hover:bg-red-600">
-                      ×
+                    <div
+                      className={`rounded-lg px-3 pr-8 py-2 text-sm font-medium shadow-sm w-full min-w-0 whitespace-normal break-words transition-colors ${
+                        hoveredPageIndex === i
+                          ? "bg-blue-200 dark:bg-blue-700 text-blue-900 dark:text-blue-100"
+                          : "bg-neutral-200 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200"
+                      }`}
+                    >
+                      {page.fileName} - Page {page.pageIndex + 1}
                     </div>
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        {croppedPdfUrl && (
-          <div className="mt-6 w-full flex flex-col items-center gap-4">
-            <p className="text-center text-neutral-700 dark:text-neutral-300 font-semibold">
-              Preview:
-            </p>
-            <iframe
-              src={`${croppedPdfUrl}#page=${(hoveredPageIndex ?? 0) + 1}`}
-              className="w-full h-[600px] border border-neutral-300 dark:border-neutral-600 rounded"
-              title="Cropped PDF Preview"
-            ></iframe>
-            <div className="flex items-center justify-between gap-4 w-full rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 px-4 py-3">
-              <label
-                htmlFor="print-copies"
-                className="font-semibold text-sm text-neutral-700 dark:text-neutral-300"
+                    <button
+                      type="button"
+                      aria-label={`Remove ${page.fileName} page ${page.pageIndex + 1}`}
+                      onClick={() => {
+                        const newPages = selectedPages.filter((_, index) => index !== i);
+                        setSelectedPages(newPages);
+                        if (newPages.length === 0) {
+                          setCroppedPdf(null);
+                          setCroppedPdfUrl(null);
+                        } else {
+                          buildPdfFromPages(selectedFiles, newPages, labelFormat);
+                        }
+                      }}
+                      className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 hover:scale-110"
+                    >
+                      <div className="bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs font-bold hover:bg-red-600">
+                        ×
+                      </div>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </aside>
+          )}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {!croppedPdf && (
+              <div
+                {...getRootProps()}
+                className={`flex min-h-0 flex-1 flex-col items-center justify-center w-full border-2 border-dashed rounded-lg text-center text-sm cursor-pointer backdrop-blur-sm gap-4 p-6 transition-colors duration-200 ${
+                  isDragActive
+                    ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 dark:border-blue-400"
+                    : "border-neutral-400 dark:border-neutral-600 bg-white dark:bg-neutral-800 text-neutral-500"
+                }`}
               >
-                Copies of each label
-              </label>
+                <input {...getInputProps({ accept: "application/pdf" })} />
+                <CloudUpload className="text-5xl text-neutral-500 w-10 h-10" />
+                <p>Drag & Drop PDF files here</p>
+                <span>or</span>
+                <button
+                  type="button"
+                  className="rounded-lg bg-blue-500 font-semibold text-sm text-white dark:bg-blue-600 dark:text-neutral-200 hover:bg-blue-600 dark:hover:bg-blue-700 shadow-md transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-opacity-75 px-4 py-2"
+                >
+                  Open PDFs
+                </button>
+              </div>
+            )}
+            {croppedPdfUrl && (
+              <iframe
+                src={`${croppedPdfUrl}#page=${(hoveredPageIndex ?? 0) + 1}`}
+                className="min-h-0 w-full flex-1 border border-neutral-300 dark:border-neutral-600 rounded"
+                title="Cropped PDF Preview"
+              ></iframe>
+            )}
+          </div>
+        </div>
+        <div
+          className="flex shrink-0 flex-col items-stretch w-full md:flex-row md:items-center"
+          style={{ gap: LAYOUT_GAP }}
+        >
+          <button
+            disabled={!croppedPdfUrl}
+            onClick={() => {
+              setFiles(null);
+              setSelectedPages([]);
+              setCroppedPdf(null);
+              setCroppedPdfUrl(null);
+            }}
+            className="w-full rounded-lg bg-neutral-500 hover:bg-neutral-600 text-white font-semibold text-sm h-11 px-4 py-0 transition-colors shadow-md disabled:cursor-not-allowed disabled:bg-neutral-300 disabled:text-neutral-500 dark:disabled:bg-neutral-700 dark:disabled:text-neutral-400 md:w-64 md:flex-none"
+          >
+            Reset
+          </button>
+          <div
+            className="flex min-w-0 flex-1 flex-row flex-wrap items-center md:flex-nowrap"
+            style={{ gap: PRINT_COUNTER_GAP }}
+          >
+            <button
+              disabled={!croppedPdfUrl}
+              onClick={downloadCroppedPdf}
+              className="w-full min-w-0 mb-3 md:mb-0 md:mr-3 md:flex-1 rounded-lg bg-green-500 hover:bg-green-600 text-white font-semibold text-sm h-11 px-4 py-0 transition-colors flex items-center justify-center gap-2 shadow-md disabled:cursor-not-allowed disabled:bg-neutral-300 disabled:text-neutral-500 dark:disabled:bg-neutral-700 dark:disabled:text-neutral-400"
+            >
+              Download
+            </button>
+            <button
+              onClick={printCroppedPdf}
+              disabled={!croppedPdfUrl || printing}
+              className="min-w-0 flex-1 rounded-lg bg-blue-500 hover:bg-blue-600 disabled:bg-neutral-300 dark:disabled:bg-neutral-700 disabled:text-neutral-500 dark:disabled:text-neutral-400 disabled:cursor-not-allowed text-white font-semibold text-sm h-11 px-4 py-0 transition-colors flex items-center justify-center gap-2 shadow-md"
+            >
+              {printing ? "Printing…" : "Print"}
+            </button>
+            <div
+              className="flex items-center"
+              style={{ gap: PRINT_COUNTER_GAP }}
+            >
+              <span
+                aria-hidden="true"
+                className="shrink-0 text-sm font-semibold text-neutral-500 dark:text-neutral-400"
+              >
+                x
+              </span>
               <input
                 id="print-copies"
+                disabled={!croppedPdfUrl}
+                title="Copies of each label"
+                aria-label="Copies of each label"
                 type="number"
                 min={1}
                 max={100}
@@ -708,44 +1031,37 @@ export default function Page() {
                     Math.min(100, Math.max(1, Number(e.target.value) || 1))
                   )
                 }
-                className="w-20 rounded-lg border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-700 px-3 py-2 text-sm text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="h-11 w-16 shrink-0 rounded-lg border-blue-500 dark:border-blue-400 bg-blue-100 dark:bg-blue-900 px-3 py-0 text-sm font-medium text-blue-900 dark:text-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:bg-neutral-100 disabled:text-neutral-400 dark:disabled:border-neutral-700 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-500"
               />
             </div>
-            <div className="flex gap-2 w-full">
-              <button
-                onClick={() => {
-                  setFiles(null);
-                  setSelectedPages([]);
-                  setCroppedPdf(null);
-                  setCroppedPdfUrl(null);
-                }}
-                className="flex-1 rounded-lg bg-neutral-500 hover:bg-neutral-600 text-white font-semibold text-sm px-4 py-3 transition-colors shadow-md"
+          </div>
+        </div>
+        </div>
+      </div>
+      <Footer
+        toast={
+          <div
+            aria-live="polite"
+            className="flex h-full w-full flex-nowrap items-stretch justify-center gap-2"
+          >
+            {presetStatus && (
+              <Toast
+                compact
+                duration={TOAST_DURATION_MS}
+                tone={presetStatus.tone}
+                onClose={() => setPresetStatus(null)}
               >
-                Reset
-              </button>
-              <button
-                onClick={downloadCroppedPdf}
-                className="flex-1 rounded-lg bg-green-500 hover:bg-green-600 text-white font-semibold text-sm px-4 py-3 transition-colors flex items-center justify-center gap-2 shadow-md"
-              >
-                Download
-              </button>
-              <button
-                onClick={printCroppedPdf}
-                disabled={printing}
-                className="flex-1 rounded-lg bg-blue-500 hover:bg-blue-600 disabled:bg-gray-400 disabled:cursor-not-allowed text-white font-semibold text-sm px-4 py-3 transition-colors flex items-center justify-center gap-2 shadow-md"
-              >
-                {printing ? "Printing…" : "Print"}
-              </button>
-            </div>
+                <p>{presetStatus.text}</p>
+              </Toast>
+            )}
             {printStatus && (
-              <div
-                className={`w-full rounded-lg border px-4 py-3 text-sm font-medium ${
-                  printStatus.tone === "success"
-                    ? "border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-900/30 text-green-800 dark:text-green-200"
-                    : "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-900/30 text-red-800 dark:text-red-200"
-                }`}
+              <Toast
+                compact
+                duration={TOAST_DURATION_MS}
+                tone={printStatus.tone}
+                onClose={() => setPrintStatus(null)}
               >
-                {printStatus.text}
+                <p>{printStatus.text}</p>
                 {printStatus.command && (
                   <div className="mt-2 border-t border-neutral-300 pt-2 text-left dark:border-neutral-700">
                     <p className="text-xs font-semibold">Command used:</p>
@@ -754,12 +1070,11 @@ export default function Page() {
                     </code>
                   </div>
                 )}
-              </div>
+              </Toast>
             )}
           </div>
-        )}
-      </div>
-      <Footer />
+        }
+      />
     </div>
   );
 }

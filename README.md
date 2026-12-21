@@ -80,6 +80,27 @@ source PDF page's original size instead of a crop preset.
 Printer profiles are stored in a plain JSON file shared between the dev and
 release builds: `~/.local/share/de.quadratclown.shippinglabelcropper/printers.json`.
 
+### Presets (desktop app only)
+
+Use **Manage presets…** to combine a label format and printer in a reusable
+preset. Presets can be applied manually from the preset selector. An optional
+file name pattern auto-applies a preset when a matching PDF is opened:
+
+**Save as preset** opens a dialog prefilled with the current format and printer,
+the default name `<Label Format> -> <Printer>`, and the first opened file name as
+the matcher when files are present.
+
+- Patterns are case-insensitive globs matched against the complete file name,
+  including `.pdf`.
+- `*` matches any number of characters and `?` matches one character. For
+  example, `DHL-*.pdf` matches `DHL-123.pdf`.
+- Leave the pattern blank for a manual-only preset.
+- If several different presets match a batch, no preset is auto-applied and the
+  app asks you to choose instead of guessing.
+
+Presets are stored in `presets.json` in the desktop app's configuration
+directory. The web app does not show preset controls or auto-apply them.
+
 ### Testing
 
 ```sh
